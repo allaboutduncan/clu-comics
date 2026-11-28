@@ -233,6 +233,14 @@ def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
         import_tasks[task_id]['status'] = 'processing'
         import_tasks[task_id]['message'] = 'Parsing CBL file...'
 
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        kind, ident = reading_list_sync.parse_source(source)
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, kind, ident,
+                {"content": content, "filename": filename},
+                content_hash, content_hash=content_hash):
+            return
+
         loader = CBLLoader(content, filename=filename, rename_pattern=rename_pattern)
 
         # Parse entries first (fast - just XML parsing)
@@ -251,9 +259,6 @@ def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
         import_tasks[task_id]['message'] = f'Matching {total} issues to library...'
         import_tasks[task_id]['total'] = total
         import_tasks[task_id]['processed'] = 0
-
-        # Compute source hash for sync detection
-        content_hash = hashlib.sha256(content.encode()).hexdigest()
 
         # Create reading list
         list_id = create_reading_list(loader.name, source=source, source_hash=content_hash)
@@ -538,7 +543,9 @@ def import_status(task_id):
         'processed': task.get('processed', 0),
         'total': task.get('total', 0),
         'list_id': task.get('list_id'),
-        'list_name': task.get('list_name')
+        'list_name': task.get('list_name'),
+        # True when the import found the list already there and updated it.
+        'existing': bool(task.get('existing')),
     })
 
 @reading_lists_bp.route('/api/reading-lists/search-file')
@@ -1177,8 +1184,21 @@ def sync_list(list_id):
 
 def process_sync(task_id, reading_list, result, rename_pattern):
     """Background worker applying a probed change to a reading list."""
-    op_id = None
     _import_semaphore.acquire()
+    try:
+        _run_sync(task_id, reading_list, result, rename_pattern)
+    finally:
+        _import_semaphore.release()
+
+
+def _run_sync(task_id, reading_list, result, rename_pattern, reimport=False):
+    """Apply a probed change to a reading list, reporting through ``task_id``.
+
+    The caller holds ``_import_semaphore``: ``process_sync`` takes it, and an
+    import worker re-importing an existing list already holds it (the
+    semaphore is not re-entrant).
+    """
+    op_id = None
     try:
         import_tasks[task_id]['status'] = 'processing'
         list_name = reading_list.get('name') or f"List {reading_list['id']}"
@@ -1203,6 +1223,7 @@ def process_sync(task_id, reading_list, result, rename_pattern):
         import_tasks[task_id]['list_name'] = list_name
         import_tasks[task_id]['added'] = outcome['added']
         import_tasks[task_id]['removed'] = outcome['removed']
+        import_tasks[task_id]['existing'] = reimport
         import_tasks[task_id]['message'] = (
             f"Synced: {outcome['added']} added, {outcome['removed']} removed"
         )
@@ -1218,8 +1239,44 @@ def process_sync(task_id, reading_list, result, rename_pattern):
         import_tasks[task_id]['message'] = str(e)
         if op_id:
             app_state.complete_operation(op_id, error=True)
-    finally:
-        _import_semaphore.release()
+
+
+def _reimport_into_existing(task_id, source, rename_pattern, kind, ident, payload,
+                            token, content_hash=None):
+    """Re-sync the list already imported from ``source`` instead of adding a
+    duplicate. Returns True when one existed and the task is finished.
+
+    Every importer calls this once it has made the cheap fetch the sync probe
+    would make, and hands that over as the probe's ``payload`` and ``token``,
+    so nothing is fetched twice. The sync is forced: a re-import is an
+    explicit request, and it is also what repairs a list whose first import
+    was cut short (an empty list left by a restart). Hand-mapped entries and
+    the list's name are kept, exactly as for the Sync button.
+    """
+    existing = reading_list_sync.find_existing_list(source, content_hash=content_hash)
+    if not existing:
+        return False
+
+    app_logger.info(
+        f"[Import {task_id[:8]}] '{existing['name']}' (id={existing['id']}) was "
+        f"already imported from this source; updating it instead"
+    )
+    if kind is None:
+        # The same file uploaded twice: nothing to sync, nothing to add.
+        import_tasks[task_id].update({
+            'status': 'complete', 'existing': True,
+            'list_id': existing['id'], 'list_name': existing['name'],
+            'message': 'Already imported, unchanged',
+        })
+        return True
+
+    result = reading_list_sync.ProbeResult(
+        kind=kind, ident=ident, token=token,
+        stored=reading_list_sync.stored_token(existing),
+        payload=payload, changed=True,
+    )
+    _run_sync(task_id, existing, result, rename_pattern, reimport=True)
+    return True
 
 
 @reading_lists_bp.route('/api/reading-lists/<int:list_id>/rematch', methods=['POST'])
@@ -1406,6 +1463,13 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
             import_tasks[task_id]['message'] = f'Failed to fetch reading list {list_id}'
             return
 
+        source = f"metron://reading-list/{list_id}"
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.METRON_LIST,
+                int(list_id), {"api": api, "detail": detail},
+                reading_list_sync.metron_list_token(detail)):
+            return
+
         list_name = detail.get('name', f'Metron List {list_id}')
 
         # Fetch items
@@ -1420,7 +1484,6 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"metron://reading-list/{list_id}"
         db_list_id = create_reading_list(list_name, source=source)
         if not db_list_id:
             app_logger.error(f"[Metron import {task_id[:8]}] Failed to create reading list")
@@ -1591,6 +1654,13 @@ def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
         import_tasks[task_id]['message'] = 'Fetching story arc issues...'
         issues = fetch_arc_issues(api, arc_id)
 
+        source = f"metron://arc/{arc_id}"
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.METRON_ARC,
+                int(arc_id), {"api": api, "issues": issues},
+                reading_list_sync.metron_arc_token(issues)):
+            return
+
         total = len(issues)
         op_id = app_state.register_operation("import", f"Import: {arc_name}", total=total)
 
@@ -1599,7 +1669,6 @@ def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"metron://arc/{arc_id}"
         db_list_id = create_reading_list(arc_name, source=source)
         if not db_list_id:
             app_logger.error(f"[Metron arc import {task_id[:8]}] Failed to create reading list")
@@ -1754,6 +1823,13 @@ def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
             import_tasks[task_id]['message'] = f'Failed to fetch story arc {arc_id}'
             return
 
+        source = f"comicvine://arc/{arc_id}"
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.COMICVINE_ARC,
+                int(arc_id), {"api_key": api_key, "detail": detail},
+                reading_list_sync.comicvine_arc_token(detail)):
+            return
+
         arc_name = detail.get('name', f'ComicVine Arc {arc_id}')
 
         # Fetch resolved issues
@@ -1768,7 +1844,6 @@ def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"comicvine://arc/{arc_id}"
         db_list_id = create_reading_list(arc_name, source=source)
         if not db_list_id:
             app_logger.error(f"[CV arc import {task_id[:8]}] Failed to create reading list")

@@ -465,7 +465,12 @@ function pollImportStatus(taskId, filename) {
                 }
 
                 if (data.status === 'complete') {
-                    CLU.toast(`Imported "${data.list_name}" (${data.processed} issues)`, 'success', 8000);
+                    if (data.existing) {
+                        // Re-importing a list updates the one already there.
+                        CLU.toast(`"${data.list_name}" was already imported. ${data.message}`, 'info', 8000);
+                    } else {
+                        CLU.toast(`Imported "${data.list_name}" (${data.processed} issues)`, 'success', 8000);
+                    }
                     // Reload if still on the reading lists page
                     if (window.location.pathname === CLU.url('/reading-lists')) {
                         setTimeout(() => window.location.reload(), 2000);

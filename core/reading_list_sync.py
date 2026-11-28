@@ -145,6 +145,77 @@ def is_syncable(source):
 
 
 # ---------------------------------------------------------------------------
+# Source identity (import de-duplication)
+# ---------------------------------------------------------------------------
+
+
+def source_identity(source):
+    """A key that is equal for every spelling of one source, or None.
+
+    The same CBL reaches ``reading_lists.source`` spelled many ways: a blob or
+    raw URL, ``/main/``, ``/HEAD/`` or ``/refs/heads/main/``, ``(`` or ``%28``,
+    a space or ``%20``, a bare ``#`` or ``%23``. Re-importing under a new
+    spelling made a duplicate list. The GitHub key is owner/repo (GitHub is
+    case-insensitive there) plus the decoded file path, and **ignores the
+    branch**: the default branch is spelled ``HEAD`` or by name, and one file
+    on two branches of one repo is the same list for any practical purpose.
+    A ref containing ``/`` cannot be told apart from the path in a raw URL
+    except in the ``refs/heads/<ref>/`` form; those are rare enough to accept.
+
+    Metron and ComicVine sources key on the provider id. An uploaded file has
+    no identity -- its "source" is just the name it was uploaded under.
+    """
+    from urllib.parse import unquote
+
+    kind, ident = parse_source(source)
+    if kind is None:
+        return None
+    if kind != GITHUB:
+        return f"{kind}:{ident}"
+    try:
+        parsed = urlparse(ident)
+    except Exception:
+        return None
+    parts = [unquote(p) for p in parsed.path.split("/") if p]
+    if parsed.hostname == "raw.githubusercontent.com" and len(parts) >= 4:
+        owner, repo, rest = parts[0], parts[1], parts[2:]
+        if rest[:2] == ["refs", "heads"] and len(rest) >= 4:
+            rest = rest[3:]
+        else:
+            rest = rest[1:]
+        return f"github:{owner.lower()}/{repo.lower()}:{'/'.join(rest)}"
+    # Anything else on github.com (not a blob, which parse_source converted).
+    return f"github:{parsed.hostname}{'/'.join([''] + parts)}"
+
+
+def find_existing_list(source, content_hash=None, user_id=None):
+    """The current user's oldest list imported from ``source``, or None.
+
+    For a syncable source that is any list whose source has the same
+    :func:`source_identity`. An uploaded file has none, so it only matches a
+    list uploaded under the same name **with the same content** -- the same
+    file uploaded twice; an edited file of the same name is a new list.
+
+    A failed read returns None, i.e. the import goes ahead: a duplicate is a
+    mess, but refusing every import while the database is unhappy is worse.
+    """
+    from core.database import get_reading_list_sources
+
+    rows = get_reading_list_sources(user_id)
+    if not rows:
+        return None
+    wanted = source_identity(source)
+    for row in rows:
+        if wanted is not None:
+            if source_identity(row["source"]) == wanted:
+                return row
+        elif (content_hash and row["source"] == source
+              and stored_token(row) == content_hash):
+            return row
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Change tokens
 # ---------------------------------------------------------------------------
 

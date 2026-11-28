@@ -277,6 +277,14 @@ class TestImportBatch:
         assert resp.status_code == 400
         mock_thread.assert_not_called()
 
+    def test_import_status_reports_a_reimport(self, client):
+        """A re-import updates the list already there, and says so."""
+        import routes.reading_lists as rl
+        rl.import_tasks["t-existing"] = {"status": "complete", "existing": True,
+                                         "list_id": 1, "list_name": "X", "message": "m"}
+        data = client.get("/api/reading-lists/import-status/t-existing").get_json()
+        assert data["existing"] is True
+
     def test_import_batch_no_files(self, client, repos):
         resp = client.post("/api/reading-lists/import-batch", json={"files": []})
         data = resp.get_json()

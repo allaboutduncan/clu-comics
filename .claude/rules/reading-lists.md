@@ -25,6 +25,19 @@ looks a list up by its `source`. Sync existed but covered GitHub CBLs only.
     probe(row)  -- one cheap request that yields a change token
     apply(row)  -- the expensive rebuild, run only when the token moved
 
+**Re-importing a list updates it; it never makes a second one.** Every
+importer asks `find_existing_list(source)` once it has made the cheap fetch a
+probe would make, and on a hit hands that payload to `_run_sync` as a forced
+`ProbeResult` (`_reimport_into_existing`). The match is on
+`source_identity`, not on the source string: one CBL was stored as `/main/`,
+`/HEAD/` and `/refs/heads/main/`, with `(` and `%28`, a space and `%20`, and
+each spelling made a duplicate. The GitHub identity is owner/repo
+(case-folded) + the decoded path, and ignores the branch. An upload has no
+identity, so it only matches the same name *and* content. The forced sync is
+also what repairs a list whose first import was killed mid-way (a restart
+leaves it empty). `_run_sync` takes no semaphore because the import worker
+calling it already holds `_import_semaphore`, which is not re-entrant.
+
 `reading_lists.source_version` holds that token. **It is opaque — compare it,
 never parse it** (`_token_date` is the single exception and tolerates anything).
 One column serves every provider:
