@@ -346,7 +346,7 @@ with no comics: nothing, or only cvinfo/series.json/folder art). Duplicates are 
 the batch nor the duplicate search walks the disk: both read `file_index`, so
 the exclusion has three layers. `add_file_index_entry` refuses a staging path
 (the choke point for `convert_to_cbz`, which indexed every CBZ it produced —
-and the monitor converts inside TARGET, so those rows were written on every
+and the monitor converted inside TARGET (inside WATCH since #870), so those rows were written on every
 download and, being outside every library root, never pruned by a sync); every
 walk that feeds the index prunes staging folders (`_build_file_index_locked`,
 `scan_filesystem_for_sync`, `update_index_on_create`, `/api/scan-directory`,
