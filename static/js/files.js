@@ -4980,6 +4980,15 @@ function showGCDSeriesSelectionModal(data, filePath, fileName, skipProviders) {
   modal.show();
 }
 
+// A provider selection modal finishes the cascade CLU.searchMetadata started,
+// so its success goes to the same page contract (reload, rename, refresh).
+function notifyMetadataContract(filePath, data) {
+  const contract = window._cluMetadata;
+  if (contract && typeof contract.onMetadataFound === 'function') {
+    contract.onMetadataFound(filePath, data);
+  }
+}
+
 // Function to handle series selection
 function selectGCDSeries(filePath, fileName, seriesId, issueNumber) {
   // Show loading indicator
@@ -5030,6 +5039,7 @@ function selectGCDSeries(filePath, fileName, seriesId, issueNumber) {
       if (data.success) {
         // Show success message
         CLU.showToast('GCD Search Success', `Added metadata to "${fileName}". Series: ${data.metadata?.series || 'Unknown'}, issue ${data.metadata?.issue || 'Unknown'}, title ${data.metadata?.title || 'Unknown'}, publisher ${data.metadata?.publisher || 'Unknown'}`, 'success', 5000);
+        notifyMetadataContract(filePath, data);
       } else {
         // Show error message
         CLU.showToast('GCD Search Error', `Failed to add metadata: ${data.error || data.message || 'Server returned no error message'}`, 'error', 8000);
@@ -5393,7 +5403,7 @@ function showGCDApiSeriesSelectionModal(data, filePath, fileName) {
           .then(result => {
             if (result.success) {
               CLU.showToast('Metadata Found', 'Metadata applied via GCD API', 'success');
-              if (typeof window.refreshCurrentPage === 'function') window.refreshCurrentPage();
+              notifyMetadataContract(filePath, result);
             } else {
               CLU.showToast('Metadata Error', result.error || 'No metadata found for selection', 'error');
             }
@@ -5504,9 +5514,7 @@ function showGCDApiStartYearPrompt(data, filePath, fileName) {
           const cvModal = bootstrap.Modal.getInstance(document.getElementById('comicVineVolumeModal'));
           if (cvModal) cvModal.hide();
           CLU.showToast('Metadata Found', 'Metadata applied via GCD API', 'success');
-          if (typeof window.refreshCurrentPage === 'function') {
-            window.refreshCurrentPage();
-          }
+          notifyMetadataContract(filePath, result);
         } else if (result.requires_start_year) {
           CLU.showToast('No Results', 'No series found with that year. Try a different year.', 'warning');
         } else {
@@ -5637,9 +5645,7 @@ function selectMangaSeries(filePath, fileName, provider, seriesId, preferredTitl
     .then(data => {
       if (data.success) {
         CLU.showToast('Metadata Found', 'Metadata applied via ' + data.source, 'success');
-        if (typeof window.refreshCurrentPage === 'function') {
-          window.refreshCurrentPage();
-        }
+        notifyMetadataContract(filePath, data);
       } else {
         CLU.showToast('Metadata Error', data.error || 'No metadata found for selection', 'error');
       }

@@ -633,18 +633,23 @@ function editIssueFile(filePath) {
  */
 function fetchIssueMetadata(filePath) {
     const fileName = filePath.split('/').pop();
+    // ComicInfo is read and written only inside zip archives.
+    if (!/\.(cbz|zip)$/i.test(fileName)) {
+        CLU.toast('Fetch Metadata works only on CBZ files. Convert this file first.', 'warning');
+        return;
+    }
     window._cluMetadata = {
         getLibraryId: function () { return null; },
         onMetadataFound: function (fp, data) {
             const reload = function () { setTimeout(function () { window.location.reload(); }, 1500); };
-            // Mirror maybeRenameAfterMetadata's gates: it calls back only when
-            // it actually renames (buildRenamedName is null for an unchanged name).
-            const rc = data && data.rename_config;
-            const willRename = !!(data && data.metadata && rc && rc.enabled && rc.auto_rename &&
-                CLU.buildRenamedName(data.metadata, rc, fileName));
-            // The rename is client-driven; wait for it so the reload sees the new path.
-            CLU.maybeRenameAfterMetadata(fp, fileName, data, reload);
-            if (!willRename) reload();
+            // window._cluMetadata is one global, read when a response lands:
+            // a fetch started on another issue meanwhile has replaced it. Take
+            // the name from the path this response is for, never a closure.
+            const name = fp.split('/').pop();
+            // The rename is client-driven; wait for it (success or failure)
+            // so the reload sees the new path and the ComicInfo just written.
+            const renaming = CLU.maybeRenameAfterMetadata(fp, name, data, null, reload);
+            if (!renaming) reload();
         },
         onBatchComplete: function () {}
     };
