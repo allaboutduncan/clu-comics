@@ -928,6 +928,111 @@ class DownloadCompleteHandler(FileSystemEventHandler):
         return cbz_path
 
 
+    def _process_new_watch_path(self, path):
+        """Run ``_process_file`` on a path this handler just created in WATCH.
+
+        A conversion or relabel leaves a brand-new WATCH entry, so the observer
+        can raise its own event for it while we are still working. Claim it
+        under the lock ``_handle_file_if_complete`` uses, or two threads move
+        one file.
+        """
+        key = os.path.abspath(path)
+        with self._processing_lock:
+            if key in self._in_flight:
+                return True
+            self._in_flight.add(key)
+        try:
+            return self._process_file(path)
+        finally:
+            with self._processing_lock:
+                self._in_flight.discard(key)
+
+    def _relabel_mislabelled_cbz(self, filepath):
+        """Rename a RAR or 7-Zip archive named ``.cbz`` to ``.cbr``, in WATCH.
+
+        Returns the new path, or None when the file is a real CBZ, was left
+        alone, or could not be renamed. Every decision used to be made on the
+        name, and such a file reached the library as a "CBZ" nothing could
+        preview, tag or edit. A RAR is always relabelled (that is its right
+        label). A 7z only when it will be converted: ``.cbr`` would be one
+        more wrong label for it.
+        """
+        real_format = mislabelled_cbz_format(filepath)
+        if not real_format:
+            return None
+        if real_format != 'rar' and not self.autoconvert:
+            monitor_logger.warning(
+                f"'{filepath}' is a {real_format} archive named .cbz and "
+                f"auto-conversion is disabled; Rebuild it to make it a real CBZ."
+            )
+            return None
+        relabelled = get_unique_filepath(os.path.splitext(filepath)[0] + '.cbr')
+        try:
+            os.replace(filepath, relabelled)
+        except OSError as e:
+            monitor_logger.error(
+                f"'{filepath}' is a {real_format} archive named .cbz and "
+                f"could not be renamed to .cbr: {e}"
+            )
+            return None
+        monitor_logger.warning(
+            f"'{os.path.basename(filepath)}' is a {real_format} archive "
+            f"named .cbz; renamed to '{os.path.basename(relabelled)}'"
+        )
+        return relabelled
+
+    def _cbr_to_comic(self, filepath):
+        """Convert a ``.cbr`` in WATCH to a sibling ``.cbz``. Returns the new
+        path, or None when it was not converted and the ``.cbr`` is still there.
+
+        Unlike a PDF, a ``.cbr`` that will not convert is still a comic, so
+        None is not a failure to the caller: the file is moved to TARGET under
+        its own name, as it always was.
+        """
+        cbz_path = os.path.splitext(filepath)[0] + ".cbz"
+        if os.path.exists(cbz_path):
+            # Its own comic on its way to TARGET, or the leftover of an
+            # earlier failed conversion. Never overwritten.
+            monitor_logger.info(f"CBZ already exists, skipping conversion: {cbz_path}")
+            return None
+        try:
+            if os.path.getsize(filepath) == 0:
+                monitor_logger.warning(f"Skipping conversion — file is empty: {filepath}")
+                return None
+        except OSError:
+            return None
+
+        monitor_logger.info(f"Converting CBR to CBZ before the move: {filepath}")
+        try:
+            converted = convert_to_cbz(filepath)
+            error = None
+        except Exception as e:
+            converted, error = False, e
+        # The return value, NOT os.path.exists(cbz_path). A conversion can
+        # write a complete CBZ and still fail afterwards, and when it does
+        # convert_to_cbz deliberately leaves the source .cbr in place. Testing
+        # the filesystem reported those as "Converted to" while app.log
+        # recorded "Failed to convert" a second earlier.
+        if converted:
+            match_parent_permissions(cbz_path)
+            monitor_logger.info(f"Converted to: {cbz_path}")
+            return cbz_path
+
+        # convert_to_cbz listed the failure against the WATCH path, which the
+        # .cbr is about to leave. TARGET is not the library and holds no rows.
+        clear_problem(filepath, SOURCE_CONVERT)
+        leftover = (
+            f" It left '{cbz_path}' behind, which is moved as its own file."
+            if os.path.exists(cbz_path) else ""
+        )
+        monitor_logger.error(
+            f"Conversion failed for '{filepath}'"
+            f"{f': {error}' if error else ''}; moving the .cbr as it is."
+            f"{leftover}"
+        )
+        return None
+
+
     def _unrar_file(self, filepath):
         """Extract a ``.rar`` beside itself, deleting it only once that worked.
 
@@ -1021,18 +1126,35 @@ class DownloadCompleteHandler(FileSystemEventHandler):
                 comic = self._pdf_to_comic(filepath)
                 if not comic:
                     return False
-                # A brand-new path in WATCH: claim it, as the archive branch
-                # does, before its own create event drives a second thread.
-                key = os.path.abspath(comic)
-                with self._processing_lock:
-                    if key in self._in_flight:
-                        return True
-                    self._in_flight.add(key)
-                try:
-                    return self._process_file(comic)
-                finally:
+                return self._process_new_watch_path(comic)
+
+            # A RAR or 7-Zip archive named .cbz gets its real label here, in
+            # WATCH, so the CBR step below converts it before anything reaches
+            # TARGET.
+            if extension == ".cbz":
+                relabelled = self._relabel_mislabelled_cbz(filepath)
+                if relabelled:
+                    # The .cbz name is free again, and the conversion below
+                    # normally writes its result back to it. Give up our claim
+                    # on that name, or the converted comic would be answered
+                    # "already being processed" by our own caller's claim and
+                    # sit in WATCH until the next sweep.
                     with self._processing_lock:
-                        self._in_flight.discard(key)
+                        self._in_flight.discard(os.path.abspath(filepath))
+                    return self._process_new_watch_path(relabelled)
+
+            # A .cbr is converted here, before the move (#870). It used to be
+            # moved to TARGET first and converted there, and WATCH reads as
+            # empty from the moment of that move: the wanted sweep api.py
+            # starts on "WATCH is empty" filed the .cbr into the library
+            # mid-conversion and the .cbz was written into TARGET afterwards,
+            # where nothing ever claimed it. While the conversion runs the
+            # .cbr is still in WATCH, so that sweep waits for it.
+            if extension == ".cbr" and self.autoconvert:
+                comic = self._cbr_to_comic(filepath)
+                if comic:
+                    return self._process_new_watch_path(comic)
+                # Not converted: the .cbr goes on as it is, below.
 
             if self.auto_rename_monitor:
                 renamed_filepath = self._rename_file(filepath)
@@ -1121,7 +1243,8 @@ class DownloadCompleteHandler(FileSystemEventHandler):
     def _move_file(self, filepath):
         """
         Moves the file from its source location to the target directory,
-        ensuring the move is completed before proceeding with conversion.
+        Conversion is not done here: a ``.cbr`` or PDF is converted in WATCH,
+        by ``_process_file``, before it gets this far.
         If move_directories is True, the file is renamed based on its original
         sub-directory structure (flattening the hierarchy).
 
@@ -1234,89 +1357,17 @@ class DownloadCompleteHandler(FileSystemEventHandler):
             # Allow filesystem update
             time.sleep(1)
 
-            # Track the final file path (may change after conversion)
-            final_target_path = target_path
+            # Nothing is converted or relabelled here. Both happen in WATCH,
+            # in _process_file, before this move: a file that lands in TARGET
+            # is finished, because the wanted sweep may file it at once (#870).
 
-            # A RAR or 7-Zip archive named .cbz is renamed .cbr here, so the
-            # CBR branch below converts it (its tools read content, so 7z
-            # works too). Every decision in this method was made on the name
-            # alone, and such a file reached the library as a "CBZ" nothing
-            # could preview, tag or edit. A 7z is only renamed when it will
-            # be converted: .cbr would be one more wrong label for it.
-            real_format = mislabelled_cbz_format(target_path)
-            if real_format == 'rar' or (real_format and self.autoconvert):
-                relabelled = get_unique_filepath(os.path.splitext(target_path)[0] + '.cbr')
-                try:
-                    os.replace(target_path, relabelled)
-                    monitor_logger.warning(
-                        f"'{os.path.basename(target_path)}' is a {real_format} archive "
-                        f"named .cbz; renamed to '{os.path.basename(relabelled)}'"
-                    )
-                    target_path = final_target_path = relabelled
-                except OSError as e:
-                    monitor_logger.error(
-                        f"'{target_path}' is a {real_format} archive named .cbz and "
-                        f"could not be renamed to .cbr: {e}"
-                    )
-            elif real_format:
-                monitor_logger.warning(
-                    f"'{target_path}' is a {real_format} archive named .cbz and "
-                    f"auto-conversion is disabled; Rebuild it to make it a real CBZ."
-                )
-
+            # Make the moved file as accessible as its folder, so it stays
+            # readable regardless of the download's original perms or whether
+            # the container fell back to running as root.
             if os.path.exists(target_path):
-                monitor_logger.info(f"Checking if '{target_path}' is a CBR file")
-                if target_path.lower().endswith('.cbr'):
-                    if self.autoconvert:
-                        # Check if already converted (e.g., by api.py post-download)
-                        expected_cbz = os.path.splitext(target_path)[0] + '.cbz'
-                        if os.path.exists(expected_cbz):
-                            monitor_logger.info(f"CBZ already exists, skipping conversion: {expected_cbz}")
-                            final_target_path = expected_cbz
-                        elif os.path.getsize(target_path) == 0:
-                            monitor_logger.warning(f"Skipping conversion — file is empty: {target_path}")
-                        else:
-                            monitor_logger.info(f"Sending Convert Request for '{target_path}'")
-                            try:
-                                # Branch on the return value, NOT on
-                                # os.path.exists(expected_cbz). A conversion can
-                                # write a complete CBZ and still fail afterwards
-                                # -- and when it does, convert_to_cbz
-                                # deliberately leaves the source .cbr in place.
-                                # Testing the filesystem reported those as
-                                # "Converted to" while app.log recorded "Failed
-                                # to convert" a second earlier, so nothing ever
-                                # retried and every download left a CBR/CBZ pair
-                                # sitting in TARGET.
-                                if convert_to_cbz(target_path):
-                                    final_target_path = expected_cbz
-                                    monitor_logger.info(f"Converted to: {final_target_path}")
-                                elif os.path.exists(expected_cbz):
-                                    monitor_logger.error(
-                                        f"Conversion failed but left '{expected_cbz}' behind; "
-                                        f"'{target_path}' has been kept. See the Library Health page."
-                                    )
-                                else:
-                                    monitor_logger.error(
-                                        f"Conversion failed for '{target_path}'; nothing was "
-                                        f"written and the .cbr has been kept. See the "
-                                        f"Library Health page."
-                                    )
-                            except Exception as e:
-                                monitor_logger.error(f"Conversion failed for '{target_path}': {e}")
-                    else:
-                        monitor_logger.info("Auto-conversion is disabled.")
-                else:
-                    monitor_logger.info(f"File '{target_path}' is not a CBR file. No conversion needed.")
+                match_parent_permissions(target_path)
             else:
                 monitor_logger.warning(f"File move verification failed: {target_path} not found.")
-
-            # Make the moved/converted file as accessible as its library folder,
-            # so it stays readable regardless of the download's original perms or
-            # whether the container fell back to running as root.
-            if os.path.exists(final_target_path):
-                from helpers import match_parent_permissions
-                match_parent_permissions(final_target_path)
 
             moved = True
 

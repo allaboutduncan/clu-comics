@@ -367,7 +367,7 @@ next sweep moved the raw PDF (#834).
   ahead of the rename, so the route does not matter. `_handoff_unwrapped` only
   claims the staged file and calls `_process_file`, and backs a False off
   itself, because it does not come through `_handle_file_if_complete`.
-- **It converts before the move, where a `.cbr` converts after it.** A PDF that
+- **It converts before the move, and a failure keeps it in WATCH.** A PDF that
   will not convert must not reach TARGET, where the wanted sweep would file it
   into the library. Failure is `SOURCE_CONVERT` + `CLASS_PDF_FAILED` on the
   WATCH path, a False from `_process_file` and therefore a `_failed_files`
@@ -388,6 +388,35 @@ next sweep moved the raw PDF (#834).
 Tests: the `pdf_handler` tests in `tests/unit/test_monitor.py`,
 `TestProcessPdfFileOutcome` in `tests/mocked/test_pdf.py`.
 
+#### A `.cbr` is converted in WATCH too; only finished files reach TARGET (#870)
+
+`_move_file` used to move a `.cbr` to TARGET and convert it there.
+`api.check_wanted_after_watch_empty` runs the wanted sweep as soon as WATCH is
+empty, and WATCH was empty from the moment of that move: the sweep filed the
+`.cbr` into the library mid-conversion, and the `.cbz` was then written into
+TARGET, where nothing claimed it (the issue was owned). The sibling rule in
+`collect_target_candidates` could not help, because the `.cbz` did not exist
+yet.
+
+- **The step is in `_process_file`** (`_cbr_to_comic`, gated on AUTOCONVERT),
+  after the PDF step and ahead of the rename. The `.cbr` stays in WATCH for
+  the whole conversion, so api.py's wait cannot end early. `.temp_<name>` is
+  hidden and pruned by both the monitor and that wait.
+- **`_move_file` converts and relabels nothing.** Do not put either back: a
+  file in TARGET may be filed at once.
+- **A `.cbr` that will not convert is moved as a `.cbr`**, unlike a PDF. It is
+  still a comic, and a file held in WATCH keeps api.py's wait from ending for
+  every other download. `_cbr_to_comic` clears the `SOURCE_CONVERT` row
+  `convert_to_cbz` wrote against the WATCH path, since the file leaves it and
+  TARGET holds no rows; the failure is in `monitor.log`.
+- **A `.cbz` of the same name is never overwritten**: the conversion is
+  skipped and both files move on, where the sibling rule below holds the
+  `.cbr` back.
+- **Paths created in WATCH go through `_process_new_watch_path`**, which takes
+  the `_in_flight` claim before the path's own event can. The relabel step
+  (below) first gives up its caller's claim on the `.cbz` name, because the
+  conversion writes its result back to that name.
+
 #### A RAR or 7z named `.cbz` is recognised by its bytes
 
 Every conversion decision used to be made on the extension, so a RAR or 7-Zip
@@ -398,9 +427,10 @@ file"), while a reader that sniffs content opened it.
 checked in three places. Both formats convert through the RAR ladder, whose
 tools read content:
 
-- `monitor._move_file` renames it to `.cbr` in TARGET, so the existing CBR
-  branch converts it. With AUTOCONVERT off a RAR is still renamed (that is its
-  right label); a 7z keeps its name and is only logged.
+- `monitor._process_file` renames it to `.cbr` in WATCH
+  (`_relabel_mislabelled_cbz`), so the CBR step converts it before the move.
+  With AUTOCONVERT off a RAR is still renamed (that is its right label); a 7z
+  keeps its name and is only logged.
 - `routes.files._do_move_batch` lists it on Library Health (`SOURCE_CONVERT`,
   advice Rebuild). The move phase is the step that always runs.
 - `routes.files._do_tag_batch` converts it first when AUTOCONVERT is on, and

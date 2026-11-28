@@ -903,11 +903,13 @@ def converting_handler(handler, monkeypatch):
     return h, watch, target, calls
 
 
-def test_cbr_converted_after_move_into_target(converting_handler):
-    """The monitor converts in TARGET, never in WATCH.
+def test_cbr_is_converted_in_watch_before_the_move(converting_handler):
+    """The monitor converts in WATCH, and only the .cbz reaches TARGET (#870).
 
-    This is why the monitor's own conversion was never part of the race: its
-    scratch dir lands in TARGET, which nothing watches.
+    It used to move the .cbr to TARGET and convert it there. WATCH read as
+    empty from that move on, so the wanted sweep api.py starts on "WATCH is
+    empty" filed the .cbr into the library mid-conversion and the .cbz was
+    left in TARGET for good.
     """
     h, watch, target, calls = converting_handler
     name = "Series 012 (2024).cbr"
@@ -915,26 +917,84 @@ def test_cbr_converted_after_move_into_target(converting_handler):
 
     h.reconcile_directory()
 
-    assert len(calls) == 1, "must convert exactly once"
-    converted = os.path.abspath(calls[0])
-    assert not converted.startswith(os.path.abspath(watch) + os.sep), \
-        "conversion must not run inside WATCH"
+    assert calls == [os.path.join(watch, name)], \
+        "must convert exactly once, and inside WATCH"
     assert os.path.exists(_moved_path(target, "Series 012 (2024).cbz"))
     assert not os.path.exists(os.path.join(watch, name)), "WATCH should drain"
 
 
-def test_existing_cbz_in_target_skips_conversion(converting_handler):
-    """If the CBZ is already there, don't convert again."""
-    h, watch, target, calls = converting_handler
-    name = "Series 013 (2024).cbr"
-    _write(os.path.join(watch, name))
+def test_unconverted_cbr_never_sits_in_target(converting_handler, monkeypatch):
+    """The window itself: while the conversion runs, TARGET holds nothing a
+    filing pass could take and WATCH still holds the .cbr, so api.py's
+    "WATCH is empty" wait cannot end."""
+    import monitor
     from cbz_ops.rename import clean_directory_name
-    os.makedirs(clean_directory_name(target), exist_ok=True)
-    _write(_moved_path(target, "Series 013 (2024).cbz"), b"already-there")
+
+    h, watch, target, calls = converting_handler
+    name = "Series 015 (2024).cbr"
+    src = os.path.join(watch, name)
+    _write(src)
+    seen = {}
+
+    def slow_convert(path):
+        landed = clean_directory_name(target)
+        seen["target"] = os.listdir(landed) if os.path.isdir(landed) else []
+        seen["source_in_watch"] = os.path.exists(src)
+        _write(os.path.splitext(path)[0] + ".cbz", b"converted")
+        os.remove(path)
+        return True
+
+    monkeypatch.setattr(monitor, "convert_to_cbz", slow_convert)
 
     h.reconcile_directory()
 
-    assert calls == [], "must not re-convert an existing CBZ"
+    assert seen == {"target": [], "source_in_watch": True}
+    assert os.listdir(clean_directory_name(target)) == ["Series 015 (2024).cbz"]
+
+
+def test_converted_cbz_is_renamed_before_the_move(converting_handler, monkeypatch):
+    """The .cbz that comes out of the conversion takes the normal route."""
+    h, watch, target, calls = converting_handler
+    h.auto_rename_monitor = True
+    renamed = os.path.join(watch, "Series 016 (2024).cbz")
+
+    def fake_rename(path):
+        os.rename(path, renamed)
+        return renamed
+
+    monkeypatch.setattr(h, "_rename_file", fake_rename)
+    _write(os.path.join(watch, "series.016.2024.cbr"))
+
+    h.reconcile_directory()
+
+    assert os.path.exists(_moved_path(target, "Series 016 (2024).cbz"))
+    assert h._in_flight == set(), "every claim released"
+
+
+def test_existing_cbz_in_watch_skips_conversion(converting_handler):
+    """A .cbz of the same name beside the .cbr is never overwritten."""
+    h, watch, target, calls = converting_handler
+    _write(os.path.join(watch, "Series 013 (2024).cbr"))
+    _write(os.path.join(watch, "Series 013 (2024).cbz"), b"already-there")
+
+    h.reconcile_directory()
+
+    assert calls == [], "must not convert over an existing CBZ"
+    with open(_moved_path(target, "Series 013 (2024).cbz"), "rb") as f:
+        assert f.read() == b"already-there"
+    assert os.path.exists(_moved_path(target, "Series 013 (2024).cbr"))
+
+
+def test_move_file_does_not_convert(converting_handler):
+    """_move_file only moves. A conversion there is the #870 race again."""
+    h, watch, target, calls = converting_handler
+    src = os.path.join(watch, "Series 017 (2024).cbr")
+    _write(src)
+
+    assert h._move_file(src) is True
+
+    assert calls == []
+    assert os.path.exists(_moved_path(target, "Series 017 (2024).cbr"))
 
 
 RAR_BYTES = b"Rar!\x1a\x07\x00" + b"\x00" * 64
@@ -1412,19 +1472,24 @@ def test_failed_conversion_that_wrote_a_cbz_is_not_reported_as_converted(
     # Overrides the fixture's own fake; same function-scoped monkeypatch, so
     # this wins and is undone the same way.
     monkeypatch.setattr(monitor, "convert_to_cbz", wrote_then_failed)
+    cleared = []
+    monkeypatch.setattr(monitor, "clear_problem",
+                        lambda path, source: cleared.append((path, source)))
 
-    _write(os.path.join(watch, "Series 021 (2024).cbr"))
-    with caplog.at_level(logging.INFO):
+    src = os.path.join(watch, "Series 021 (2024).cbr")
+    _write(src)
+    with caplog.at_level(logging.INFO, logger="monitor_logger"):
         h.reconcile_directory()
 
-    assert calls, "the conversion must still be attempted"
+    assert calls == [src], "the conversion must still be attempted, once"
     cbr_in_target = _moved_path(target, "Series 021 (2024).cbr")
     assert os.path.exists(cbr_in_target), \
-        "a failed conversion must leave the source where it is"
+        "a .cbr that will not convert is still moved on, as a .cbr"
     assert "Converted to:" not in caplog.text, \
         "a failed conversion must never be logged as a success"
-    assert "Library Health" in caplog.text, \
-        "the leftover pair must be reported somewhere the user can see it"
+    assert "Conversion failed" in caplog.text
+    assert cleared == [(src, monitor.SOURCE_CONVERT)], \
+        "the row was keyed on the WATCH path the .cbr has now left"
 
 
 def test_archive_of_pages_is_not_handed_on_when_conversion_fails(
