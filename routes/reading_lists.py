@@ -809,7 +809,7 @@ def _get_github_tree_cache_path(spec):
     ``o/r_dev`` would share a file; the hash of the spec keeps names unique.
     """
     slug = re_module.sub(r"[^A-Za-z0-9._-]+", "_", spec.lower())
-    digest = hashlib.sha1(spec.encode()).hexdigest()[:10]
+    digest = hashlib.sha256(spec.encode()).hexdigest()[:10]
     return os.path.join(_github_cache_dir(), "github_trees", f"{slug}-{digest}.json")
 
 
