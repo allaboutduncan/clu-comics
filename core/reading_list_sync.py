@@ -90,15 +90,16 @@ def _convert_github_blob_to_raw(url):
     """
     try:
         parsed = urlparse(url)
+        if parsed.hostname == "github.com" and "/blob/" in parsed.path:
+            new_path = parsed.path.replace("/blob/", "/", 1)
+            url = parsed._replace(
+                netloc="raw.githubusercontent.com", path=new_path
+            ).geturl()
+            parsed = urlparse(url)
         if parsed.hostname == "raw.githubusercontent.com" and parsed.fragment:
             # A raw file has no fragment: a '#' here is part of the file name
             # ("Part #01"), stored unquoted by imports before it was escaped.
             return url.replace("#", "%23")
-        if parsed.hostname == "github.com" and "/blob/" in parsed.path:
-            new_path = parsed.path.replace("/blob/", "/", 1)
-            return parsed._replace(
-                netloc="raw.githubusercontent.com", path=new_path
-            ).geturl()
     except Exception:
         pass
     return url

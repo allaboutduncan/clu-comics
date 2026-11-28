@@ -61,6 +61,10 @@ class TestParseSource:
         )
         assert ident == "https://raw.githubusercontent.com/D/R/main/Part%20%2301%20(WEB).cbl"
 
+    def test_github_blob_url_with_unquoted_hash_is_repaired(self):
+        _, ident = parse_source("https://github.com/D/R/blob/main/Part #01.cbl")
+        assert ident == "https://raw.githubusercontent.com/D/R/main/Part %2301.cbl"
+
     @pytest.mark.parametrize("source", [
         None,
         "",

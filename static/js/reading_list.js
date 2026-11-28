@@ -1915,7 +1915,10 @@ function saveGithubRepos() {
             _githubRepos = data.repos;
             const specs = data.repos.map(r => r.spec);
             Object.keys(_githubTrees).forEach(s => { if (!specs.includes(s)) delete _githubTrees[s]; });
-            if (!specs.includes(_githubCurrentRepo)) _githubCurrentRepo = specs[0] || null;
+            if (!specs.includes(_githubCurrentRepo)) {
+                _githubCurrentRepo = specs[0] || null;
+                _clearGithubTree();
+            }
             _renderGithubRepoBar();
             const panel = document.getElementById('githubRepoManage');
             if (panel && specs.length) bootstrap.Collapse.getOrCreateInstance(panel).hide();
@@ -1929,8 +1932,24 @@ function saveGithubRepos() {
 function selectGithubRepo(spec) {
     if (spec === _githubCurrentRepo) return;
     _githubCurrentRepo = spec;
+    // Drop the old repo's checkboxes now: getSelectedFiles() reads the whole
+    // document, and the new tree may be slow to arrive or fail to.
+    _clearGithubTree();
     _renderGithubRepoBar();
     loadGithubTree();
+}
+
+// The repo whose tree is in #githubTreeContent (null when it holds none).
+// Import sends this, not _githubCurrentRepo, so paths and repo always agree.
+let _githubRenderedRepo = null;
+
+function _clearGithubTree() {
+    const content = document.getElementById('githubTreeContent');
+    if (content) content.replaceChildren();
+    _githubRenderedRepo = null;
+    _githubTreeData = null;
+    _treeAnchor = null;
+    updateSelectedCount();
 }
 
 function _loadGithubRepos() {
@@ -1951,6 +1970,7 @@ function _showGithubTree(spec) {
     const loaded = _githubTrees[spec];
     _githubTreeData = loaded.tree;
     renderTreeView(loaded.tree);
+    _githubRenderedRepo = spec;
     updateSelectedCount();
     const filter = document.getElementById('githubTreeFilter');
     if (filter && filter.value) filterTree(filter.value);
@@ -1977,9 +1997,7 @@ function loadGithubTree(force = false) {
 
     const spec = _githubCurrentRepo;
     if (!spec) {
-        _githubTreeData = null;
-        content.replaceChildren();
-        updateSelectedCount();
+        _clearGithubTree();
         _renderGithubRepoStatus();
         loading.classList.add('d-none');
         error.classList.add('d-none');
@@ -1994,7 +2012,9 @@ function loadGithubTree(force = false) {
     }
 
     if (!force && _githubTrees[spec]) {
-        _showGithubTree(spec);
+        // Reopening the modal or the tab lands here: re-rendering would throw
+        // away every ticked list and opened folder, so only render a switch.
+        if (_githubRenderedRepo !== spec) _showGithubTree(spec);
         loading.classList.add('d-none');
         error.classList.add('d-none');
         content.classList.remove('d-none');
@@ -2012,6 +2032,10 @@ function loadGithubTree(force = false) {
         .then(r => r.json())
         .then(data => {
             if (!data.success) throw new Error(data.message || 'Failed to load');
+            if (data.refresh_error) {
+                // Refresh failed; the server answered with the tree it still has.
+                throw new Error(data.refresh_error);
+            }
             _githubTrees[spec] = { tree: data.tree, fetched_at: data.fetched_at, truncated: !!data.truncated };
             if (spec !== _githubCurrentRepo) return; // the user switched away meanwhile
             _showGithubTree(spec);
@@ -2022,6 +2046,14 @@ function loadGithubTree(force = false) {
         .catch(err => {
             if (spec !== _githubCurrentRepo) return;
             loading.classList.add('d-none');
+            if (_githubTrees[spec]) {
+                // A failed refresh keeps the tree we already have (and its ticks).
+                if (_githubRenderedRepo !== spec) _showGithubTree(spec);
+                content.classList.remove('d-none');
+                CLU.toast('Refresh failed: ' + err.message, 'error');
+                return;
+            }
+            _clearGithubTree();
             error.classList.remove('d-none');
             error.textContent = 'Failed to load repository: ' + err.message;
         })
@@ -2134,7 +2166,9 @@ function _loadFolderChildren(path) {
 // shift-click sets every *visible* file between it and the clicked one (open
 // folders, current search) to the clicked one's new state. Shift is read on
 // mousedown because a click on the label reaches the checkbox as a synthetic
-// event, and not every browser carries the modifier over to it.
+// event, and not every browser carries the modifier over to it. keydown sets
+// it too, so a keyboard toggle (Space) after a shift-click elsewhere in the
+// tree is not mistaken for a range, while Shift+Space still is one.
 let _treeAnchor = null;
 let _treeShiftDown = false;
 
@@ -2142,6 +2176,7 @@ function _bindTreeRangeSelect(container) {
     if (container.dataset.rangeBound) return;
     container.dataset.rangeBound = '1';
     container.addEventListener('mousedown', e => { _treeShiftDown = e.shiftKey; });
+    container.addEventListener('keydown', e => { _treeShiftDown = e.shiftKey; });
     container.addEventListener('change', e => {
         const cb = e.target;
         if (!cb.classList || !cb.classList.contains('tree-file-check')) return;
@@ -2330,7 +2365,7 @@ function importSelectedFiles() {
     fetch('/api/reading-lists/import-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: _githubCurrentRepo, files: files })
+        body: JSON.stringify({ repo: _githubRenderedRepo, files: files })
     })
         .then(r => r.json())
         .then(data => {

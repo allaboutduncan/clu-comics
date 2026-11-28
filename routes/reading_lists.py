@@ -97,10 +97,12 @@ def sanitize_description_filter(value):
 import_tasks = TaskRegistry()
 
 # GitHub tree cache per repo spec (memory + disk-backed with TTL):
-# {spec: {"tree": [...], "fetched_at": float}}
+# {spec: {"tree": [...], "fetched_at": float, "truncated": bool}}
 _github_tree_cache = {}
 _GITHUB_TREE_TTL = 86400  # 24 hours (disk-backed, so safe to keep longer)
-_github_tree_lock = threading.Lock()
+# One lock per spec, so a slow repo never holds up a request for another.
+_github_tree_locks = {}
+_github_tree_locks_guard = threading.Lock()
 
 # Semaphore to limit concurrent batch imports
 _import_semaphore = threading.Semaphore(5)
@@ -789,38 +791,59 @@ def export_cbl(list_id):
     )
 
 
+def _github_cache_dir():
+    return current_app.config.get("CACHE_DIR", "/cache") if current_app else "/cache"
+
+
 def _get_github_tree_cache_path(spec):
-    """Disk cache file for one repo spec's tree."""
-    cache_dir = current_app.config.get("CACHE_DIR", "/cache") if current_app else "/cache"
+    """Disk cache file for one repo spec's tree.
+
+    The readable slug folds every odd character to '_', so ``o/r@dev`` and
+    ``o/r_dev`` would share a file; the hash of the spec keeps names unique.
+    """
     slug = re_module.sub(r"[^A-Za-z0-9._-]+", "_", spec.lower())
-    return os.path.join(cache_dir, "github_trees", f"{slug}.json")
+    digest = hashlib.sha1(spec.encode()).hexdigest()[:10]
+    return os.path.join(_github_cache_dir(), "github_trees", f"{slug}-{digest}.json")
 
 
-def _cached_tree(spec):
-    """``(tree, fetched_at)`` from memory or disk if fresh, else ``(None, 0)``."""
+def _tree_lock(spec):
+    with _github_tree_locks_guard:
+        return _github_tree_locks.setdefault(spec, threading.Lock())
+
+
+def _cached_tree(spec, max_age=_GITHUB_TREE_TTL):
+    """The cache entry ``{tree, fetched_at, truncated}`` from memory or disk if
+    younger than ``max_age`` seconds (None: any age), else None."""
     now = time_module.time()
+
+    def fresh(entry):
+        return max_age is None or now - entry.get("fetched_at", 0) < max_age
+
     entry = _github_tree_cache.get(spec)
-    if entry and now - entry["fetched_at"] < _GITHUB_TREE_TTL:
-        return entry["tree"], entry["fetched_at"]
+    if entry and fresh(entry):
+        return entry
     try:
         cache_path = _get_github_tree_cache_path(spec)
         if os.path.exists(cache_path):
             with open(cache_path, "r") as f:
                 data = json.load(f)
-            if now - data.get("fetched_at", 0) < _GITHUB_TREE_TTL:
-                _github_tree_cache[spec] = {"tree": data["tree"], "fetched_at": data["fetched_at"]}
-                return data["tree"], data["fetched_at"]
+            # The file records its spec: never serve one repo's tree as another's.
+            if data.get("spec") == spec and fresh(data):
+                entry = {"tree": data["tree"], "fetched_at": data["fetched_at"],
+                         "truncated": bool(data.get("truncated"))}
+                _github_tree_cache[spec] = entry
+                return entry
     except Exception as e:
         app_logger.debug(f"GitHub tree disk cache read failed for {spec}: {e}")
-    return None, 0
+    return None
 
 
-def _save_disk_cache(spec, tree, fetched_at):
+def _save_disk_cache(spec, entry):
     try:
         cache_path = _get_github_tree_cache_path(spec)
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         with open(cache_path, "w") as f:
-            json.dump({"tree": tree, "fetched_at": fetched_at}, f)
+            json.dump({"spec": spec, **entry}, f)
     except Exception as e:
         app_logger.debug(f"GitHub tree disk cache write failed for {spec}: {e}")
 
@@ -849,52 +872,67 @@ def _fetch_github_tree(spec):
         raise GithubTreeError(f"Could not reach GitHub: {e}") from e
     if resp.status_code == 404:
         raise GithubTreeError(f"{spec}: repository or branch not found (or private)")
-    if resp.status_code in (403, 429):
+    if resp.status_code == 429 or (
+            resp.status_code == 403 and str(resp.headers.get("X-RateLimit-Remaining")) == "0"):
         raise GithubTreeError("GitHub rate limit reached; try again later")
+    if resp.status_code == 403:
+        raise GithubTreeError(f"{spec}: GitHub refused access to this repository")
     if not resp.ok:
         raise GithubTreeError(f"GitHub returned HTTP {resp.status_code}")
-    data = resp.json()
 
-    cbl_files = []
-    folder_paths = set()
-    for item in data.get("tree", []):
-        if item["type"] == "blob" and item["path"].lower().endswith(".cbl"):
-            cbl_files.append({"path": item["path"], "type": "blob"})
-            parts = item["path"].split("/")
-            for i in range(1, len(parts)):
-                folder_paths.add("/".join(parts[:i]))
+    # A 200 can still be a proxy or captive-portal page, or a shape we do not
+    # expect; that is a readable failure, not a 500 or a dead prefetch thread.
+    try:
+        data = resp.json()
+        cbl_files = []
+        folder_paths = set()
+        for item in data.get("tree", []):
+            if item["type"] == "blob" and item["path"].lower().endswith(".cbl"):
+                cbl_files.append({"path": item["path"], "type": "blob"})
+                parts = item["path"].split("/")
+                for i in range(1, len(parts)):
+                    folder_paths.add("/".join(parts[:i]))
+        truncated = bool(data.get("truncated"))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise GithubTreeError(f"{spec}: GitHub sent a response that is not a repository tree") from e
 
     folders = [{"path": p, "type": "tree"} for p in sorted(folder_paths)]
     tree = folders + sorted(cbl_files, key=lambda x: x["path"])
-    return tree, time_module.time(), bool(data.get("truncated"))
+    return tree, time_module.time(), truncated
 
 
 def _refresh_github_tree_cache(spec, force=False):
     """Fetch ``spec``'s tree into the memory and disk caches. Thread-safe.
 
-    Returns ``(tree, fetched_at, truncated)``; raises GithubTreeError.
+    Returns the cache entry ``{tree, fetched_at, truncated}``; raises GithubTreeError.
     """
-    with _github_tree_lock:
+    with _tree_lock(spec):
         if not force:
             # Double-check after acquiring lock
-            tree, fetched_at = _cached_tree(spec)
-            if tree is not None:
-                return tree, fetched_at, False
+            entry = _cached_tree(spec)
+            if entry is not None:
+                return entry
         tree, fetched_at, truncated = _fetch_github_tree(spec)
-        _github_tree_cache[spec] = {"tree": tree, "fetched_at": fetched_at}
-        _save_disk_cache(spec, tree, fetched_at)
+        entry = {"tree": tree, "fetched_at": fetched_at, "truncated": truncated}
+        _github_tree_cache[spec] = entry
+        _save_disk_cache(spec, entry)
         app_logger.info(f"GitHub tree for {spec} refreshed: {len(tree)} items")
-        return tree, fetched_at, truncated
+        return entry
 
 
 def prefetch_github_tree(app):
     """Warm every configured repo's tree cache in a background thread at startup."""
     def _worker():
         with app.app_context():
+            # Single-repo releases kept one file here; per-repo files replaced it.
+            try:
+                os.remove(os.path.join(_github_cache_dir(), "github_tree_cache.json"))
+            except OSError:
+                pass
             for spec in cbl_repos.get_repos():
                 try:
                     _refresh_github_tree_cache(spec)
-                except GithubTreeError as e:
+                except Exception as e:  # one bad repo must not stop the rest
                     app_logger.warning(f"GitHub tree prefetch failed for {spec}: {e}")
 
     thread = threading.Thread(target=_worker, daemon=True)
@@ -973,18 +1011,34 @@ def github_tree():
         return jsonify({"success": False, "message": message}), 404
     force = request.args.get("refresh") in ("1", "true")
 
+    def payload(entry, **extra):
+        return jsonify({"success": True, "repo": spec, "tree": entry["tree"],
+                        "fetched_at": entry["fetched_at"],
+                        "truncated": bool(entry.get("truncated")), **extra})
+
     if not force:
-        tree, fetched_at = _cached_tree(spec)
-        if tree is not None:
-            return jsonify({"success": True, "repo": spec, "tree": tree, "fetched_at": fetched_at})
+        entry = _cached_tree(spec)
+        if entry is not None:
+            return payload(entry)
 
     try:
-        tree, fetched_at, truncated = _refresh_github_tree_cache(spec, force=force)
+        entry = _refresh_github_tree_cache(spec, force=force)
     except GithubTreeError as e:
         app_logger.warning(f"GitHub tree fetch failed for {spec}: {e}")
+        # A failed Refresh (most often the unauthenticated rate limit) still
+        # has the tree it was meant to replace; hand that back with the error.
+        stale = _cached_tree(spec, max_age=None) if force else None
+        if stale is not None:
+            return payload(stale, refresh_error=str(e))
         return jsonify({"success": False, "repo": spec, "message": str(e)}), 502
-    return jsonify({"success": True, "repo": spec, "tree": tree,
-                    "fetched_at": fetched_at, "truncated": truncated})
+    return payload(entry)
+
+
+def _is_repo_cbl_path(path):
+    """A relative ``.cbl`` path inside a repo: no empty, '.' or '..' segment."""
+    if not isinstance(path, str) or not path.lower().endswith(".cbl") or "\\" in path:
+        return False
+    return all(seg not in ("", ".", "..") for seg in path.split("/"))
 
 
 @reading_lists_bp.route('/api/reading-lists/import-batch', methods=['POST'])
@@ -999,10 +1053,21 @@ def import_batch():
 
     if not files:
         return jsonify({'success': False, 'message': 'No files selected'})
+    if not isinstance(files, list):
+        return jsonify({'success': False, 'message': 'files must be a list'}), 400
 
-    spec = _requested_repo(data.get('repo', ''))
+    repo = data.get('repo') or ''
+    spec = _requested_repo(repo) if isinstance(repo, str) else None
     if not spec:
         return jsonify({'success': False, 'message': 'Unknown repository'}), 400
+
+    # Check every path before starting any thread. A '..' segment would
+    # survive quoting and be normalised away by urllib3, reaching another
+    # repo on the raw host.
+    bad = [p for p in files if not _is_repo_cbl_path(p)]
+    if bad:
+        return jsonify({'success': False,
+                        'message': f'Not a reading list path: {bad[0]!r}'}), 400
 
     rename_pattern = current_app.config.get('CUSTOM_RENAME_PATTERN', '{series_name} {issue_number}')
     tasks = []

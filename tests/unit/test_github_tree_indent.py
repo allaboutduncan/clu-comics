@@ -32,3 +32,24 @@ def test_shift_click_selects_a_range_of_visible_files():
     assert "_bindTreeRangeSelect(container);" in src
     # One handler counts the selection; an inline onchange would bypass the range.
     assert 'onchange="updateSelectedCount()"' not in src
+
+
+def test_keyboard_toggle_after_a_shift_click_is_not_a_range():
+    """A shift-click on a folder header leaves the flag set; keydown resets it."""
+    src = JS.read_text(encoding="utf-8")
+    assert "addEventListener('keydown', e => { _treeShiftDown = e.shiftKey; })" in src
+
+
+def test_reopening_the_browser_keeps_the_rendered_tree():
+    """A cached tree is only re-rendered on a repo switch, so reopening the
+    modal or the tab keeps the ticks and open folders."""
+    src = JS.read_text(encoding="utf-8")
+    assert "if (_githubRenderedRepo !== spec) _showGithubTree(spec);" in src
+
+
+def test_import_sends_the_repo_the_ticked_paths_belong_to():
+    src = JS.read_text(encoding="utf-8")
+    assert "JSON.stringify({ repo: _githubRenderedRepo, files: files })" in src
+    switch = src[src.index("function selectGithubRepo"):]
+    switch = switch[:switch.index("\n}\n")]
+    assert "_clearGithubTree();" in switch

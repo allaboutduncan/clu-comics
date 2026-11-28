@@ -113,6 +113,63 @@ class TestGithubTree:
         assert resp.status_code == 502
         assert "not found" in resp.get_json()["message"]
 
+    @patch("routes.reading_lists.requests.get")
+    def test_truncated_flag_survives_the_cache(self, mock_get, client, repos):
+        import routes.reading_lists as rl
+        resp = _tree_response(["a.cbl"])
+        resp.json.return_value["truncated"] = True
+        mock_get.return_value = resp
+        assert client.get("/api/reading-lists/github-tree").get_json()["truncated"] is True
+
+        rl._github_tree_cache.clear()  # a restart: only the disk copy is left
+        data = client.get("/api/reading-lists/github-tree").get_json()
+        assert mock_get.call_count == 1
+        assert data["truncated"] is True
+
+    @patch("routes.reading_lists.requests.get")
+    def test_non_json_response_is_a_readable_error(self, mock_get, client, repos):
+        resp = _tree_response([])
+        resp.json.side_effect = ValueError("not json")
+        mock_get.return_value = resp
+        resp = client.get("/api/reading-lists/github-tree")
+        assert resp.status_code == 502
+        assert "not a repository tree" in resp.get_json()["message"]
+
+    @patch("routes.reading_lists.requests.get")
+    def test_failed_refresh_returns_the_tree_it_had(self, mock_get, client, repos):
+        import routes.reading_lists as rl
+        rl._github_tree_cache[DEFAULT] = {
+            "tree": [{"path": "kept.cbl", "type": "blob"}], "fetched_at": 1.0, "truncated": False,
+        }
+        mock_get.return_value = _tree_response([], status=429)
+        resp = client.get("/api/reading-lists/github-tree?refresh=1")
+        data = resp.get_json()
+        assert resp.status_code == 200
+        assert data["tree"][0]["path"] == "kept.cbl"
+        assert "rate limit" in data["refresh_error"]
+
+    def test_disk_cache_names_do_not_collide(self, app):
+        import routes.reading_lists as rl
+        with app.app_context():
+            paths = {rl._get_github_tree_cache_path(s)
+                     for s in ("someone/lists@dev", "someone/lists_dev", "o/r@a/b", "o/r@a_b")}
+        assert len(paths) == 4
+
+    def test_disk_cache_of_another_spec_is_not_served(self, client, repos, tmp_path, monkeypatch):
+        import json
+        import time
+        import routes.reading_lists as rl
+        shared = tmp_path / "shared.json"
+        shared.write_text(json.dumps({"spec": "someone/lists_dev", "tree": [],
+                                      "fetched_at": time.time()}))
+        monkeypatch.setattr(rl, "_get_github_tree_cache_path", lambda spec: str(shared))
+        assert rl._cached_tree("someone/lists@dev") is None
+
+    def test_each_repo_has_its_own_lock(self):
+        import routes.reading_lists as rl
+        assert rl._tree_lock("a/b") is rl._tree_lock("a/b")
+        assert rl._tree_lock("a/b") is not rl._tree_lock("c/d")
+
 
 class TestGithubRepos:
 
@@ -196,6 +253,27 @@ class TestImportBatch:
     def test_import_batch_refuses_unconfigured_repo(self, mock_thread, client, repos):
         resp = client.post("/api/reading-lists/import-batch",
                            json={"repo": "evil/repo", "files": ["a.cbl"]})
+        assert resp.status_code == 400
+        mock_thread.assert_not_called()
+
+    @pytest.mark.parametrize("files", [
+        ["../../other/repo/main/x.cbl"],
+        ["DC/./x.cbl"],
+        ["/DC/x.cbl"],
+        ["DC//x.cbl"],
+        ["DC/readme.md"],
+        ["DC/a.cbl", 5],
+        "DC/a.cbl",
+    ])
+    @patch("routes.reading_lists.threading.Thread")
+    def test_import_batch_rejects_bad_paths_before_any_thread(self, mock_thread, files, client, repos):
+        resp = client.post("/api/reading-lists/import-batch", json={"files": files})
+        assert resp.status_code == 400
+        mock_thread.assert_not_called()
+
+    @patch("routes.reading_lists.threading.Thread")
+    def test_import_batch_rejects_a_non_string_repo(self, mock_thread, client, repos):
+        resp = client.post("/api/reading-lists/import-batch", json={"repo": 5, "files": ["a.cbl"]})
         assert resp.status_code == 400
         mock_thread.assert_not_called()
 

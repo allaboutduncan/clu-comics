@@ -114,10 +114,21 @@ managed from the modal's **Repositories** panel. `""` means the user removed
 them all, not "unset". A spec without a branch uses the ref `HEAD`, which the
 trees API and raw.githubusercontent.com both resolve. `/github-tree` and
 `/import-batch` only act on a *configured* repo, so they are not a general
-GitHub proxy. Trees are cached per spec (memory + `CACHE_DIR/github_trees/`,
-24h); `?refresh=1` is the Refresh button. Raw file URLs go through
-`raw_file_url`, which quotes the path: CBL names carry `#` ("Part #01"), and
-an unquoted `#` is a URL fragment.
+GitHub proxy. `/import-batch` also rejects, before it starts any thread, a
+path that is not a string, does not end in `.cbl`, or has an empty, `.` or `..`
+segment: quoting keeps `..`, and urllib3 would normalise it into another repo
+on the raw host. Trees are cached per spec (memory + `CACHE_DIR/github_trees/`,
+24h, one lock per spec). The file name is a slug plus a hash of the spec, and
+the JSON records its spec: the slug alone folded `o/r@dev` and `o/r_dev` into
+one file. The entry keeps `truncated`, which is otherwise only seen on a
+refresh. `?refresh=1` is the Refresh button. When it fails and an older tree is
+cached, the route returns that tree with `refresh_error`. The page re-renders
+only on a repo switch, so reopening the modal keeps the ticks. Import sends
+`_githubRenderedRepo`, the repo of the tree on screen, so it cannot pair one
+repo's paths with another's name. Raw file URLs go through `raw_file_url`,
+which quotes the path: CBL names carry `#` ("Part #01"), and an unquoted `#`
+is a URL fragment. A stored or pasted URL with a bare `#` (raw or `blob`) is
+repaired to `%23` by `_convert_github_blob_to_raw`.
 
 ### Reading-List Matching
 
