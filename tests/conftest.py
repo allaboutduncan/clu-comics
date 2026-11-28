@@ -305,6 +305,30 @@ def _reset_auth_throttle():
 
 
 # ---------------------------------------------------------------------------
+# Fixture: the wanted-scan trigger starts no thread (autouse)
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_wanted_sweep_trigger(request, monkeypatch):
+    """The Usenet and DC++ pollers ask for a TARGET scan when a job completes
+    (``core.wanted_sweep_trigger``, #863). The real request starts a daemon
+    thread that, ten seconds later, imports ``app`` -- from whatever test is
+    running by then. Tests of the trigger itself opt back in with
+    ``@pytest.mark.real_sweep_trigger``."""
+    if request.node.get_closest_marker("real_sweep_trigger"):
+        yield
+        return
+    try:
+        import core.wanted_sweep_trigger as trigger
+    except ImportError:
+        yield
+        return
+    monkeypatch.setattr(
+        trigger, "request_sweep_after_watch_drains", lambda *a, **k: False
+    )
+    yield
+
+
+# ---------------------------------------------------------------------------
 # Fixture: Logging suppression (autouse)
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)

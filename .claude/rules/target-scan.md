@@ -91,7 +91,7 @@ any future caller of the matcher.
 
 **3. Nothing serialised the pass.** `api.py` runs it on a bare daemon thread per
 completed download and `routes/series.py` runs it inline for
-`/api/scan-downloads`; one reported log has ~9 running at once, every line
+`/api/scan-downloads` (a third caller, the pollers' trigger, is below); one reported log has ~9 running at once, every line
 duplicated two and three times, and an ENOENT storm as the losers moved files a
 winner already had.
 
@@ -105,6 +105,28 @@ refused claim asks the holder for one more pass (bounded by
 a caller that stands down silently can strand a file in TARGET until the next
 download finishes. `/api/scan-downloads` answers **409** rather than reporting a
 scan it did not run.
+
+**The Usenet and DC++ pollers ask through `core/wanted_sweep_trigger.py` (#863).**
+api.py's trigger is a closure in its in-process download path, so a download
+that finished in SABnzbd or AirDC++ was moved into WATCH, on to TARGET, and
+never filed until the user pressed "Scan Download Directory". Both pollers'
+`_set_status` now call `request_sweep_after_watch_drains()` for `complete`
+and `complete_no_move` (the client-completes-into-WATCH layout).
+
+- **One waiter thread, not one per download.** A request while it waits
+  extends the deadline; a batch of NZBs is one thread and one pass.
+- **`requested` is cleared before each look at WATCH, never after.** A request
+  made after the look that starts a pass earns another round; giving up the
+  waiter slot and "nobody asked meanwhile" are one step under the lock.
+- **A timeout still scans**, unlike api.py's copy. Only finished files reach
+  TARGET (#870), and one archive stuck in WATCH must not stop every later
+  download being filed.
+- `tests/conftest.py` stubs the request in every test (the real one imports
+  `app` from a thread ten seconds later); `@pytest.mark.real_sweep_trigger`
+  opts back in. Tests: `tests/unit/test_wanted_sweep_trigger.py`,
+  `TestWantedSweepRequest` in `tests/mocked/test_usenet.py` and `test_dcpp.py`.
+- Not covered: with Folder Monitoring off nothing drains WATCH for these two
+  paths at all.
 
 > **"Is a re-run owed?" and "release the claim" are one step under the lock**
 > (`finish_target_sweep_pass`). They used to be two, and a request landing

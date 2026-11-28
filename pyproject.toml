@@ -10,6 +10,7 @@ markers = [
     "routes: Flask route/endpoint tests",
     "slow: long-running tests (deselect with -m 'not slow')",
     "real_pacing: run core.http_client's per-send pacing instead of the no-op stub",
+    "real_sweep_trigger: run core.wanted_sweep_trigger for real instead of the no-op stub",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

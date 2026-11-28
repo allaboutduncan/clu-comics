@@ -27,7 +27,9 @@ point. A new download path needs its own hook:
 | DC++ / AirDC++ | `models/dcpp.py` `_set_status` |
 
 Both pollers delegate to the shared `core.notifications.notify_download_terminal()`
-and must call it **outside** their `_jobs_lock`.
+and must call it **outside** their `_jobs_lock`. The same two `_set_status`
+sites ask for the TARGET wanted scan (`_request_wanted_sweep`, #863; see
+`target-scan.md`), also outside the lock. api.py has its own trigger.
 
 The same three sites also write the outcome onto the **download run report**
 (`core.download_runs.set_download_outcome`, shown on `/status` → Scheduled

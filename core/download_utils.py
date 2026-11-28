@@ -860,8 +860,9 @@ def watch_drain_timeout_seconds(reconcile_interval_minutes=5) -> int:
     Must cover a fully missed watchdog event, where the file waits for the next
     reconciliation sweep: two sweep intervals plus conversion headroom, never
     less than the historical 5 minutes. Capped at an hour so a long sweep
-    interval can't leave a poller thread alive per download indefinitely -- this
-    only gates an opportunistic wanted-issue check, which is also scheduled.
+    interval can't leave a poller thread alive per download indefinitely. The
+    wanted-issue check it gates is NOT scheduled: api.py gives up on a timeout,
+    and core.wanted_sweep_trigger (the Usenet/DC++ trigger) scans anyway.
     """
     try:
         minutes = int(reconcile_interval_minutes)

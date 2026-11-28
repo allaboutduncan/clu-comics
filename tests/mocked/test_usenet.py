@@ -412,3 +412,50 @@ class TestImportCompleted:
         watch.mkdir()
         monkeypatch.setattr(un, "_watch_dir", lambda: str(watch))
         assert un._import_completed(str(tmp_path / "nope"), "x.cbz") is False
+
+
+class TestWantedSweepRequest:
+    """A finished job asks for the TARGET scan (#863).
+
+    Nothing else does for this path: the scan's only other automatic trigger
+    is api.py's in-process download, so the file sat in TARGET, still Wanted.
+    """
+
+    @pytest.fixture
+    def requested(self, monkeypatch):
+        import core.wanted_sweep_trigger as trigger
+
+        calls = []
+
+        def record(reason=""):
+            # A request made under the jobs lock would hold every status read
+            # for as long as the trigger takes.
+            assert un._jobs_lock.acquire(blocking=False), "called under _jobs_lock"
+            un._jobs_lock.release()
+            calls.append(reason)
+            return True
+
+        monkeypatch.setattr(trigger, "request_sweep_after_watch_drains", record)
+        un.usenet_downloads.clear()
+        un.usenet_downloads["d1"] = {"status": "downloading", "error": None, "percent": 40,
+                      "filename": "Avengers 80.cbz"}
+        return calls
+
+    @pytest.mark.parametrize("status", ["complete", "complete_no_move"])
+    def test_a_finished_job_requests_the_scan(self, requested, status):
+        un._set_status("d1", status, percent=100)
+        assert requested == ["Usenet"]
+
+    def test_a_failed_job_does_not(self, requested):
+        un._set_status("d1", "failed", error="Download failed at client")
+        assert requested == []
+
+    def test_a_trigger_that_raises_does_not_fail_the_job(self, requested, monkeypatch):
+        import core.wanted_sweep_trigger as trigger
+
+        def boom(reason=""):
+            raise RuntimeError("no threads")
+
+        monkeypatch.setattr(trigger, "request_sweep_after_watch_drains", boom)
+        un._set_status("d1", "complete", percent=100)
+        assert un.usenet_downloads["d1"]["status"] == "complete"

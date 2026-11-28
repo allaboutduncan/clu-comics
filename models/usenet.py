@@ -529,6 +529,26 @@ def _set_status(download_id, status, error=None, percent=None):
     # exactly once per job.
     _notify_terminal_status(status, filename, error, "Usenet")
     _record_run_outcome(download_id, status, error)
+    _request_wanted_sweep(status, "Usenet")
+
+
+def _request_wanted_sweep(status, source):
+    """Ask for the TARGET wanted scan once WATCH has drained (#863).
+
+    Nothing else does: the scan's only other automatic trigger is api.py's
+    in-process download path, so a file landed by this poller sat in TARGET,
+    still Wanted, until the user scanned by hand. ``complete_no_move`` asks
+    too -- that is the layout where the client completes straight into a
+    monitored folder, and the file still needs filing. Never raises.
+    """
+    if status not in ("complete", "complete_no_move"):
+        return
+    try:
+        from core import wanted_sweep_trigger
+
+        wanted_sweep_trigger.request_sweep_after_watch_drains(source)
+    except Exception as e:
+        app_logger.error(f"{source}: could not request the wanted scan: {e}")
 
 
 def _record_run_outcome(download_id, status, error):

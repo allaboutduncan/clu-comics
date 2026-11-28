@@ -77,9 +77,11 @@ def getcomics_sweep_age(scope):
 
 # ── TARGET Wanted-Scan In Flight ──
 #
-# app.process_incoming_wanted_issues has two callers and no schedule:
+# app.process_incoming_wanted_issues has three callers and no schedule:
 # api.py runs it on a bare daemon thread per completed download
-# (check_wanted_after_watch_empty), and routes/series.py runs it inline on the
+# (check_wanted_after_watch_empty), core/wanted_sweep_trigger.py runs it from
+# one waiter thread for the Usenet and DC++ pollers (#863), and routes/series.py
+# runs it inline on the
 # request thread for /api/scan-downloads. Nothing serialised them, so a batch of
 # finishing downloads produced a pass each -- one reported log has ~9 running at
 # once, every line duplicated two and three times, and an ENOENT storm as the
@@ -91,7 +93,7 @@ def getcomics_sweep_age(scope):
 # asks the holder for one more pass.
 #
 # In memory and per-process, like the queue it guards: monitor.py never calls
-# this pass, and both callers live in the gunicorn process.
+# this pass, and every caller lives in the gunicorn process.
 MAX_TARGET_SWEEP_PASSES = 3
 
 _target_sweep = {"started_at": None, "rerun": False}

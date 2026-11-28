@@ -1,6 +1,7 @@
 """One wanted-scan at a time, and nothing dropped on the floor.
 
-``app.process_incoming_wanted_issues`` has two callers and no schedule: api.py
+``app.process_incoming_wanted_issues`` has three callers and no schedule (the
+third, ``core.wanted_sweep_trigger``, is the Usenet/DC++ pollers', #863): api.py
 runs it on a bare daemon thread per completed download, and routes/series.py
 runs it inline for /api/scan-downloads. Nothing serialised them, so a batch of
 finishing downloads produced a pass each -- one reported log has ~9 running at
