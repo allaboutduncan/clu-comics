@@ -953,3 +953,50 @@ class TestClearDcppJobs:
         assert dc.clear_dcpp_jobs({"failed"}) == 0
         assert "d1" in dc.dcpp_downloads
         dc._persist_delete.assert_not_called()
+
+
+class TestWantedSweepRequest:
+    """A finished job asks for the TARGET scan (#863).
+
+    Nothing else does for this path: the scan's only other automatic trigger
+    is api.py's in-process download, so the file sat in TARGET, still Wanted.
+    """
+
+    @pytest.fixture
+    def requested(self, monkeypatch):
+        import core.wanted_sweep_trigger as trigger
+
+        calls = []
+
+        def record(reason=""):
+            # A request made under the jobs lock would hold every status read
+            # for as long as the trigger takes.
+            assert dc._jobs_lock.acquire(blocking=False), "called under _jobs_lock"
+            dc._jobs_lock.release()
+            calls.append(reason)
+            return True
+
+        monkeypatch.setattr(trigger, "request_sweep_after_watch_drains", record)
+        dc.dcpp_downloads.clear()
+        dc.dcpp_downloads["d1"] = {"status": "downloading", "error": None, "percent": 40,
+                      "filename": "Avengers 80.cbz"}
+        return calls
+
+    @pytest.mark.parametrize("status", ["complete", "complete_no_move"])
+    def test_a_finished_job_requests_the_scan(self, requested, status):
+        dc._set_status("d1", status, percent=100)
+        assert requested == ["DC++"]
+
+    def test_a_failed_job_does_not(self, requested):
+        dc._set_status("d1", "failed", error="Download failed at client")
+        assert requested == []
+
+    def test_a_trigger_that_raises_does_not_fail_the_job(self, requested, monkeypatch):
+        import core.wanted_sweep_trigger as trigger
+
+        def boom(reason=""):
+            raise RuntimeError("no threads")
+
+        monkeypatch.setattr(trigger, "request_sweep_after_watch_drains", boom)
+        dc._set_status("d1", "complete", percent=100)
+        assert dc.dcpp_downloads["d1"]["status"] == "complete"
