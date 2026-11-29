@@ -1388,6 +1388,32 @@ def _init_db_locked():
             except sqlite3.OperationalError:
                 pass
 
+        # Fifth cause: the #857 check also skipped real issues named with the
+        # year first ("Batman (2016) #058 - Annual Checkup"), one-shots and
+        # trades whose issues are named "Volume One", so they were cached as
+        # missing. collection_status heals on the next series view, but
+        # wanted_issues is only rebuilt when it is empty.
+        c.execute(
+            "SELECT value FROM user_preferences "
+            "WHERE key = 'collection_status_format_word_fix_purge'"
+        )
+        if not c.fetchone():
+            try:
+                c.execute("DELETE FROM collection_status")
+                purged = c.rowcount
+                c.execute("DELETE FROM wanted_issues")
+                c.execute(
+                    "INSERT OR REPLACE INTO user_preferences (key, value, category, updated_at) "
+                    "VALUES ('collection_status_format_word_fix_purge', 'true', 'migration', CURRENT_TIMESTAMP)"
+                )
+                if purged:
+                    app_logger.info(
+                        f"Purged {purged} cached collection-status rows "
+                        "(format-word fix); series will re-match on next view"
+                    )
+            except sqlite3.OperationalError:
+                pass
+
         # Create issue_manual_status table (for manually marking issues as owned/skipped)
         c.execute("""
             CREATE TABLE IF NOT EXISTS issue_manual_status (

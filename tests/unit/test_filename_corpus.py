@@ -286,6 +286,9 @@ class TestFallbackIssueNumbers:
         ("Batman", ["Vol. 1", "Knightfall"], True),
         ("Batman", ["Knightfall", "Knightquest", "Vol. 3"], False),
         ("Batman", [], False),
+        # The ordinal spelled out.
+        ("Saga", ["Volume One", "Volume Two", "Book Three"], True),
+        ("Batman", ["Volume of Shadows", "Book Onerous"], False),
         # An issue title adjective is not a format.
         ("Absolute Batman", ["The Zoo", "Abomination"], False),
         # A one-volume trade: its only issue is named for its format (#730).
