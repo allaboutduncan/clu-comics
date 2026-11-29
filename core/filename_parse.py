@@ -86,6 +86,21 @@ _BOOK_TOKEN = re.compile(r"(?<![\w.])(book)\s*(\d+)(?!\w)", re.IGNORECASE)
 _YEAR_SHAPED = re.compile(r"(?:19|20)\d{2}")
 # A range wider than this is a typo or a date, not a pack of issues.
 _MAX_RANGE = 500
+# An issue token opening a piece of text, after separators only. The sign
+# characters lead the class so its "-" is a literal.
+_LEADING_ISSUE = re.compile(
+    rf"[{SIGN_CHARS}\s:,.]*(?:#\s*|issue\s+)?{_ISSUE_TOKEN}(?!\w)", re.IGNORECASE
+)
+
+
+def leads_with_issue_number(text):
+    """True when ``text`` opens with an issue number ("#058 - Title", "- 058").
+
+    For a rename pattern that puts the year first, "Series (2016) #058 -
+    Title": the number is the first thing after the group. A volume marker
+    ("Volume 01", "v2") and an ordinal ("1st") are not issue numbers.
+    """
+    return bool(_LEADING_ISSUE.match(text or ""))
 
 
 def _blank(text, pattern):

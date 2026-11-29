@@ -493,7 +493,12 @@ _COLLECTED_SERIES_WORDS = (
     'tpb', 'trade paperback', 'omnibus', 'hardcover', 'epic collection',
     'masterworks', 'compendium',
 )
-_VOLUME_ISSUE_NAME = re.compile(r'^\s*(?:vol(?:ume)?\.?|book)\s*\d+', re.IGNORECASE)
+# The ordinal may be spelled out: Metron names trades "Volume One".
+_VOLUME_ISSUE_NAME = re.compile(
+    r'^\s*(?:vol(?:ume)?\.?|book)\s*(?:\d+|(?:one|two|three|four|five|six|seven'
+    r'|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen'
+    r'|seventeen|eighteen|nineteen|twenty)\b)',
+    re.IGNORECASE)
 # An issue whose whole name is a format: ComicVine names a one-volume trade's
 # only issue "TPB", "HC" or "TPB/HC" (#730).
 _FORMAT_ISSUE_NAME = re.compile(
@@ -773,14 +778,19 @@ def names_other_format_after_year(filename, series_name):
 
     The first group is the anchor (``core/filename_parse.py``): the issue
     number sits before it and what follows is title text. So the text after
-    it is a format label only when no number comes before the group.
-    "Nightwing 001 (2016) - Annual Checkup" is Nightwing #1 and is not
-    flagged. Text inside any group is never read, so release tags
+    it is a format label only when no issue number sits on either side of the
+    group. "Nightwing 001 (2016) - Annual Checkup" is Nightwing #1 and is not
+    flagged, and neither is "Batman (2016) #058 - Annual Checkup", which is
+    what a rename pattern with the year first writes: there the number opens
+    the text after the group and the word is still title text. Flagging that
+    shape reported owned issues as missing on every install using such a
+    pattern. Text inside any group is never read, so release tags
     ("(Digital) (TPB-Empire)") cannot trip it.
 
     The caller must not ask this of a collected series: ComicVine's one-book
     "All-New Doop" trade volume is correctly "All-New Doop (2014) Volume 01
-    TPB.cbz".
+    TPB.cbz". Nor of a series with a single issue, where "Series (1988)
+    One-Shot" is that issue.
     """
     stem = os.path.splitext(filename or "")[0]
     prefix, has_group = filename_parse.prefix_before_first_group(stem)
@@ -790,6 +800,8 @@ def names_other_format_after_year(filename, series_name):
     if numbers:
         return False
     tail = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", stem[len(prefix):])
+    if filename_parse.leads_with_issue_number(tail):
+        return False
     return _names_other_format(tail, series_name)
 
 
@@ -1303,10 +1315,21 @@ _OF_BEFORE = re.compile(r'\d\s+of\s+$', re.IGNORECASE)
 
 def _comicinfo_names_this_series(ci, series_name):
     """The scan's loose ComicInfo series test: no <Series>, or one name inside
-    the other. Deliberately a substring test; see series-name-matching.md."""
+    the other. Deliberately a substring test; see series-name-matching.md.
+
+    Asked a second time with punctuation flattened: a file tagged "Batman -
+    The Dark Knight" is in "Batman: The Dark Knight"'s folder, and the raw
+    test refused it, leaving the issue to the filename tier alone.
+    """
     meta_series = (ci.get('series') or '').lower()
     wanted_series = (series_name or '').lower()
-    return not meta_series or wanted_series in meta_series or meta_series in wanted_series
+    if not meta_series or wanted_series in meta_series or meta_series in wanted_series:
+        return True
+    meta_words = series_names.ascii_words(meta_series)
+    wanted_words = series_names.ascii_words(wanted_series)
+    if not meta_words or not wanted_words:
+        return False
+    return wanted_words in meta_words or meta_words in wanted_words
 
 
 def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True):
@@ -1425,6 +1448,9 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
     local_files = []
     file_metadata = {}
     collected = is_collected_series(series_name, issues)
+    # A series with one issue has no "#1 of a miniseries" for a trade to
+    # stand in for, and "Series (1988) One-Shot" is that one issue.
+    ask_format_after_year = not collected and len(issues or []) > 1
 
     try:
         for filename in os.listdir(mapped_path):
@@ -1436,7 +1462,7 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
                 # Volume 01 TPB", #857); on a collected series that name is
                 # the series' own volume, so it is not asked there.
                 if names_other_publication_type(filename, series_name) or (
-                    not collected
+                    ask_format_after_year
                     and names_other_format_after_year(filename, series_name)
                 ):
                     app_logger.debug(

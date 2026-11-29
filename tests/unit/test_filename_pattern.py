@@ -669,6 +669,9 @@ class TestFormatAfterYear:
         # The number in the series name is not an issue number.
         ("Spider-Man 2099 (1992) Volume 01 TPB.cbz", "Spider-Man 2099"),
         ("Symbiote Spider-Man [2019] TPB (Digital).cbz", "Symbiote Spider-Man"),
+        # A volume marker or an ordinal opening the tail is not an issue number.
+        ("Batman (2016) v2 TPB.cbz", "Batman"),
+        ("Batman (2016) 1st Annual.cbz", "Batman"),
     ])
     def test_format_label_after_the_year(self, filename, series):
         assert names_other_format_after_year(filename, series)
@@ -687,9 +690,36 @@ class TestFormatAfterYear:
         # The series is the format.
         ("Batman TPB (2019) Volume 01 TPB.cbz", "Batman TPB"),
         ("Batman (2016) Annualized 001.cbz", "Batman"),
+        # A rename pattern with the year first: the number opens the text
+        # after the group, and what follows it is the issue's title.
+        ("Batman (2016) #058 - Annual Checkup.cbz", "Batman"),
+        ("Batman (2016) 058 - The Omnibus Job.cbz", "Batman"),
+        ("Batman (2016) - 058 - Hardcover Heroes.cbz", "Batman"),
+        ("Batman (2016) Issue 058 - Annual Checkup.cbz", "Batman"),
+        ("Amazing Spider-Man (1963) #-1 - Giant-Size Flashback.cbz", "Amazing Spider-Man"),
     ])
     def test_not_a_format_label(self, filename, series):
         assert not names_other_format_after_year(filename, series)
+
+    @pytest.mark.parametrize("text,expected", [
+        ("#058 - Annual Checkup", True),
+        (" 058", True),
+        (" - 058 - Title", True),
+        (" Issue 12", True),
+        (" #-1", True),
+        (" 078.BEY", True),
+        (" Volume 01 TPB", False),
+        (" v2 TPB", False),
+        (" 1st Annual", False),
+        (" Annual 001", False),
+        (" One-Shot", False),
+        ("", False),
+        (None, False),
+    ])
+    def test_leads_with_issue_number(self, text, expected):
+        from core.filename_parse import leads_with_issue_number
+
+        assert leads_with_issue_number(text) is expected
 
 
 class TestStrictGap:

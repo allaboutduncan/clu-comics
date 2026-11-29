@@ -714,6 +714,92 @@ class TestFormatWordAfterTheYear:
         status, _path = self._status(tmp_path, "Nightwing", [filename], ["1", "2"], "")
         assert _found(status) == ["1"]
 
+    YEAR_FIRST = "{series_name} ({volume_year}) #{issue_number} - {issue_title}"
+
+    @pytest.mark.parametrize("pattern", [YEAR_FIRST, ""])
+    @pytest.mark.parametrize("filename", [
+        "Batman (2016) #058 - Annual Checkup.cbz",
+        "Batman (2016) #058 - The Omnibus Job.cbz",
+        "Batman (2016) 058 - Hardcover Heroes.cbz",
+    ])
+    def test_a_year_first_name_is_still_owned(self, db_connection, tmp_path, filename, pattern):
+        """The #857 check skipped these before any tier ran: no number sits
+        before the year, and the issue's title carries a format word."""
+        status, _path = self._status(tmp_path, "Batman", [filename], ["57", "58"], pattern)
+        assert _found(status) == ["58"]
+
+    def test_a_tagged_year_first_name_is_still_owned(self, db_connection, tmp_path):
+        """Skipped before the ComicInfo tier too, so tags did not rescue it."""
+        import os
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Batman", [], ["57", "58"], "")
+        _cbz(os.path.join(path, "Batman (2016) #058 - Annual Checkup.cbz"), "Batman", 58)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["58"]
+
+    @pytest.mark.parametrize("pattern", [RENAME_PATTERN, ""])
+    def test_a_one_shot_is_its_series_only_issue(self, db_connection, tmp_path, pattern):
+        import os
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(
+            tmp_path, "Batman: The Killing Joke", [], ["1"], pattern)
+        _cbz(os.path.join(path, "Batman - The Killing Joke (1988) One-Shot.cbz"),
+             "Batman: The Killing Joke", 1)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["1"]
+
+    def test_a_trade_series_named_by_spelled_out_volumes(self, db_connection, tmp_path):
+        status, _path = self._status(
+            tmp_path, "Saga",
+            ["Saga (2012) Volume 01 TPB.cbz", "Saga (2012) Volume 02 TPB.cbz"],
+            [("1", "Volume One"), ("2", "Volume Two"), ("3", "Volume Three")], "",
+        )
+        assert _found(status) == ["1", "2"]
+
+
+class TestComicInfoSeriesPunctuation:
+    """The ComicInfo tier compared series names as raw substrings, so a file
+    tagged with the name as it is written on disk never matched a series whose
+    name carries a colon."""
+
+    @pytest.mark.parametrize("series,tagged", [
+        ("Batman: The Dark Knight", "Batman - The Dark Knight"),
+        ("Spider-Man", "Spider Man"),
+        ("Patsy Walker, A.K.A. Hellcat!", "Patsy Walker A.K.A. Hellcat"),
+    ])
+    def test_a_tagged_file_matches_whatever_its_name(self, db_connection, tmp_path, series, tagged):
+        import os
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, series, [], ["1", "5"], "")
+        # No number in the filename, so only the ComicInfo tier can find it.
+        _cbz(os.path.join(path, "scan.cbz"), tagged, 5)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["5"]
+
+    def test_another_series_is_still_refused(self, db_connection, tmp_path):
+        import os
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Batman: The Dark Knight", [], ["1", "5"], "")
+        _cbz(os.path.join(path, "scan.cbz"), "Superman", 5)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == []
+
 
 class TestRangeFiles:
     def test_every_issue_in_the_range_is_owned(self, db_connection, tmp_path):

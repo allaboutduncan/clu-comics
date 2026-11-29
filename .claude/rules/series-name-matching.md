@@ -86,6 +86,22 @@ Things that look arbitrary and are not:
   `All-New Doop (2014) Volume 01 TPB`. Scan only; the filing and reading-list
   matchers already refuse these names. Shipped a purge
   (`collection_status_format_after_year_purge`).
+- **"No number before the year" is not enough, and it shipped that way.** A
+  rename pattern with the year first writes `Batman (2016) #058 - Annual
+  Checkup`, and every such issue with a format word in its title read as
+  missing on both pages, tags or not (the check runs before the ComicInfo
+  tier). The number may sit on either side of the group:
+  `filename_parse.leads_with_issue_number` asks whether the text after it
+  *opens* with one. `Volume 01`, `v2` and `1st` do not count, so the trade is
+  still refused. The scan also **does not ask it of a one-issue series**
+  (`Series (1988) One-Shot` is that issue), and `is_collected_series` reads a
+  spelled-out `Volume One`. Shipped a second purge
+  (`collection_status_format_word_fix_purge`): `collection_status` heals on a
+  series view, `wanted_issues` only when it is empty.
+- **The scan's ComicInfo series test is punctuation-blind as well as raw**
+  (`_comicinfo_names_this_series`, `ascii_words` on both sides). Still a
+  substring test, still loose by design; it only stops `Batman - The Dark
+  Knight` failing against `Batman: The Dark Knight`.
 - **4a's gap is a wildcard, so it refuses a number that follows "of"**
   (`X 012 of 6` is not #6). That check is in the scan, not in
   `generate_filename_pattern`, which the filing matcher shares.
