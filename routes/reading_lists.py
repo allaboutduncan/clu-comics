@@ -6,6 +6,8 @@ import json
 import uuid
 import hashlib
 import threading
+import contextlib
+import functools
 import time as time_module
 from urllib.parse import urlparse
 from helpers.paging import DEFAULT_PER_PAGE, PAGE_SIZES, per_page_from
@@ -52,6 +54,7 @@ from core.reading_list_sync import (
 )
 import core.reading_list_sync as reading_list_sync
 from core.reading_list_match import rematch_entries
+import core.cbl_repos as cbl_repos
 from models.metron import (
     is_metron_configured,
     get_flask_api,
@@ -61,6 +64,8 @@ from models.metron import (
     fetch_arcs,
     fetch_arc_detail,
     fetch_arc_issues,
+    purge_reading_list_cache,
+    purge_arc_issues_cache,
 )
 from models.comicvine import (
     is_comicvine_configured,
@@ -95,13 +100,64 @@ def sanitize_description_filter(value):
 # hour after their last poll; it used to keep every task for the process's life.
 import_tasks = TaskRegistry()
 
-# GitHub tree cache (memory + disk-backed with TTL)
-_github_tree_cache = {"tree": None, "fetched_at": 0}
+# GitHub tree cache per repo spec (memory + disk-backed with TTL):
+# {spec: {"tree": [...], "fetched_at": float, "truncated": bool}}
+_github_tree_cache = {}
 _GITHUB_TREE_TTL = 86400  # 24 hours (disk-backed, so safe to keep longer)
-_github_tree_lock = threading.Lock()
+# One lock per spec, so a slow repo never holds up a request for another.
+_github_tree_locks = {}
+_github_tree_locks_guard = threading.Lock()
 
 # Semaphore to limit concurrent batch imports
 _import_semaphore = threading.Semaphore(5)
+
+# One import of a given source at a time. Every importer looks for the list
+# already imported from its source and creates one only when there is none;
+# two imports of one source running together (Import clicked twice) both saw
+# "none" and made two lists. The second now waits, finds the first one's list
+# and re-syncs it. In-memory, like the semaphore: CLU runs one worker.
+# {key: [lock, holders + waiters]}; an entry goes when nobody wants it.
+_source_locks = {}
+_source_locks_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def _source_lock(key):
+    with _source_locks_guard:
+        slot = _source_locks.setdefault(key, [threading.Lock(), 0])
+        slot[1] += 1
+    try:
+        with slot[0]:
+            yield
+    finally:
+        with _source_locks_guard:
+            slot[1] -= 1
+            if not slot[1]:
+                _source_locks.pop(key, None)
+
+
+def _one_import_per_source(key_of):
+    """Run an import worker under the ``_source_lock`` of the source it names.
+
+    ``key_of`` gets the worker's own arguments. Never taken while waiting for
+    ``_import_semaphore`` (workers take the semaphore first), so the two
+    cannot deadlock.
+    """
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with _source_lock(key_of(*args, **kwargs)):
+                return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def _cbl_import_key(task_id, content, filename, source, rename_pattern=None):
+    """The source's identity, or name + content for an upload (which has none)."""
+    identity = reading_list_sync.source_identity(source)
+    if identity:
+        return identity
+    return f"upload:{source}:{hashlib.sha256(content.encode()).hexdigest()}"
 
 
 def _save_import_entries(list_id, entries):
@@ -221,6 +277,7 @@ def view_list(list_id):
     return render_template('reading_list_view.html', reading_list=reading_list,
                            syncable=syncable)
 
+@_one_import_per_source(_cbl_import_key)
 def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
     """Background worker to process CBL import."""
     op_id = None
@@ -228,6 +285,14 @@ def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
         app_logger.info(f"[Import {task_id[:8]}] Starting import for: {filename}")
         import_tasks[task_id]['status'] = 'processing'
         import_tasks[task_id]['message'] = 'Parsing CBL file...'
+
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        kind, ident = reading_list_sync.parse_source(source)
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, kind, ident,
+                {"content": content, "filename": filename},
+                content_hash, content_hash=content_hash):
+            return
 
         loader = CBLLoader(content, filename=filename, rename_pattern=rename_pattern)
 
@@ -247,9 +312,6 @@ def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
         import_tasks[task_id]['message'] = f'Matching {total} issues to library...'
         import_tasks[task_id]['total'] = total
         import_tasks[task_id]['processed'] = 0
-
-        # Compute source hash for sync detection
-        content_hash = hashlib.sha256(content.encode()).hexdigest()
 
         # Create reading list
         list_id = create_reading_list(loader.name, source=source, source_hash=content_hash)
@@ -534,7 +596,9 @@ def import_status(task_id):
         'processed': task.get('processed', 0),
         'total': task.get('total', 0),
         'list_id': task.get('list_id'),
-        'list_name': task.get('list_name')
+        'list_name': task.get('list_name'),
+        # True when the import found the list already there and updated it.
+        'existing': bool(task.get('existing')),
     })
 
 @reading_lists_bp.route('/api/reading-lists/search-file')
@@ -787,143 +851,294 @@ def export_cbl(list_id):
     )
 
 
-def _get_github_tree_cache_path():
-    """Get the path for the disk-backed GitHub tree cache file."""
-    cache_dir = current_app.config.get("CACHE_DIR", "/cache") if current_app else "/cache"
-    return os.path.join(cache_dir, "github_tree_cache.json")
+def _github_cache_dir():
+    return current_app.config.get("CACHE_DIR", "/cache") if current_app else "/cache"
 
 
-def _load_disk_cache():
-    """Load GitHub tree from disk cache if available and fresh."""
+def _get_github_tree_cache_path(spec):
+    """Disk cache file for one repo spec's tree.
+
+    The readable slug folds every odd character to '_', so ``o/r@dev`` and
+    ``o/r_dev`` would share a file; the hash of the spec keeps names unique.
+    """
+    slug = re_module.sub(r"[^A-Za-z0-9._-]+", "_", spec.lower())
+    digest = hashlib.sha256(spec.encode()).hexdigest()[:10]
+    return os.path.join(_github_cache_dir(), "github_trees", f"{slug}-{digest}.json")
+
+
+def _tree_lock(spec):
+    with _github_tree_locks_guard:
+        return _github_tree_locks.setdefault(spec, threading.Lock())
+
+
+def _cached_tree(spec, max_age=_GITHUB_TREE_TTL):
+    """The cache entry ``{tree, fetched_at, truncated}`` from memory or disk if
+    younger than ``max_age`` seconds (None: any age), else None."""
+    now = time_module.time()
+
+    def fresh(entry):
+        return max_age is None or now - entry.get("fetched_at", 0) < max_age
+
+    entry = _github_tree_cache.get(spec)
+    if entry and fresh(entry):
+        return entry
     try:
-        cache_path = _get_github_tree_cache_path()
+        cache_path = _get_github_tree_cache_path(spec)
         if os.path.exists(cache_path):
             with open(cache_path, "r") as f:
                 data = json.load(f)
-            if time_module.time() - data.get("fetched_at", 0) < _GITHUB_TREE_TTL:
-                return data["tree"], data["fetched_at"]
+            # The file records its spec: never serve one repo's tree as another's.
+            if data.get("spec") == spec and fresh(data):
+                entry = {"tree": data["tree"], "fetched_at": data["fetched_at"],
+                         "truncated": bool(data.get("truncated"))}
+                _github_tree_cache[spec] = entry
+                return entry
     except Exception as e:
-        app_logger.debug(f"Disk cache read failed: {e}")
-    return None, 0
+        app_logger.debug(f"GitHub tree disk cache read failed for {spec}: {e}")
+    return None
 
 
-def _save_disk_cache(tree, fetched_at):
-    """Save GitHub tree to disk cache."""
+def _save_disk_cache(spec, entry):
     try:
-        cache_path = _get_github_tree_cache_path()
+        cache_path = _get_github_tree_cache_path(spec)
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         with open(cache_path, "w") as f:
-            json.dump({"tree": tree, "fetched_at": fetched_at}, f)
+            json.dump({"spec": spec, **entry}, f)
     except Exception as e:
-        app_logger.debug(f"Disk cache write failed: {e}")
+        app_logger.debug(f"GitHub tree disk cache write failed for {spec}: {e}")
 
 
-def _fetch_github_tree():
-    """Fetch and filter the GitHub tree from the API. Returns (tree, fetched_at) or raises."""
-    resp = requests.get(
-        "https://api.github.com/repos/DieselTech/CBL-ReadingLists/git/trees/main?recursive=1",
-        timeout=30,
-        headers={"Accept": "application/vnd.github.v3+json"},
-    )
-    resp.raise_for_status()
-    data = resp.json()
+def _forget_tree(spec):
+    _github_tree_cache.pop(spec, None)
+    try:
+        os.remove(_get_github_tree_cache_path(spec))
+    except OSError:
+        pass
 
-    cbl_files = []
-    folder_paths = set()
-    for item in data.get("tree", []):
-        if item["type"] == "blob" and item["path"].lower().endswith(".cbl"):
-            cbl_files.append({"path": item["path"], "type": "blob"})
-            parts = item["path"].split("/")
-            for i in range(1, len(parts)):
-                folder_paths.add("/".join(parts[:i]))
+
+class GithubTreeError(Exception):
+    """A tree fetch failed with a message fit to show the user."""
+
+
+def _fetch_github_tree(spec):
+    """Fetch and filter one repo's tree. Returns (tree, fetched_at, truncated); raises GithubTreeError."""
+    try:
+        resp = requests.get(
+            cbl_repos.tree_api_url(spec),
+            timeout=30,
+            headers={"Accept": "application/vnd.github.v3+json"},
+        )
+    except requests.RequestException as e:
+        raise GithubTreeError(f"Could not reach GitHub: {e}") from e
+    if resp.status_code == 404:
+        raise GithubTreeError(f"{spec}: repository or branch not found (or private)")
+    if resp.status_code == 429 or (
+            resp.status_code == 403 and str(resp.headers.get("X-RateLimit-Remaining")) == "0"):
+        raise GithubTreeError("GitHub rate limit reached; try again later")
+    if resp.status_code == 403:
+        raise GithubTreeError(f"{spec}: GitHub refused access to this repository")
+    if not resp.ok:
+        raise GithubTreeError(f"GitHub returned HTTP {resp.status_code}")
+
+    # A 200 can still be a proxy or captive-portal page, or a shape we do not
+    # expect; that is a readable failure, not a 500 or a dead prefetch thread.
+    try:
+        data = resp.json()
+        cbl_files = []
+        folder_paths = set()
+        for item in data.get("tree", []):
+            if item["type"] == "blob" and item["path"].lower().endswith(".cbl"):
+                cbl_files.append({"path": item["path"], "type": "blob"})
+                parts = item["path"].split("/")
+                for i in range(1, len(parts)):
+                    folder_paths.add("/".join(parts[:i]))
+        truncated = bool(data.get("truncated"))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise GithubTreeError(f"{spec}: GitHub sent a response that is not a repository tree") from e
 
     folders = [{"path": p, "type": "tree"} for p in sorted(folder_paths)]
     tree = folders + sorted(cbl_files, key=lambda x: x["path"])
-    fetched_at = time_module.time()
-    return tree, fetched_at
+    return tree, time_module.time(), truncated
 
 
-def _refresh_github_tree_cache():
-    """Refresh the in-memory and disk caches. Thread-safe."""
-    global _github_tree_cache
-    with _github_tree_lock:
-        # Double-check after acquiring lock
-        if _github_tree_cache["tree"] is not None and (time_module.time() - _github_tree_cache["fetched_at"]) < _GITHUB_TREE_TTL:
-            return _github_tree_cache["tree"]
-        try:
-            tree, fetched_at = _fetch_github_tree()
-            _github_tree_cache["tree"] = tree
-            _github_tree_cache["fetched_at"] = fetched_at
-            _save_disk_cache(tree, fetched_at)
-            app_logger.info(f"GitHub tree cache refreshed: {len(tree)} items")
-            return tree
-        except Exception as e:
-            app_logger.error(f"Error fetching GitHub tree: {e}")
-            return None
+def _refresh_github_tree_cache(spec, force=False):
+    """Fetch ``spec``'s tree into the memory and disk caches. Thread-safe.
+
+    Returns the cache entry ``{tree, fetched_at, truncated}``; raises GithubTreeError.
+    """
+    with _tree_lock(spec):
+        if not force:
+            # Double-check after acquiring lock
+            entry = _cached_tree(spec)
+            if entry is not None:
+                return entry
+        tree, fetched_at, truncated = _fetch_github_tree(spec)
+        entry = {"tree": tree, "fetched_at": fetched_at, "truncated": truncated}
+        _github_tree_cache[spec] = entry
+        _save_disk_cache(spec, entry)
+        app_logger.info(f"GitHub tree for {spec} refreshed: {len(tree)} items")
+        return entry
 
 
 def prefetch_github_tree(app):
-    """Pre-fetch GitHub tree in a background thread at startup.
-    Call this after app is created to warm the cache."""
+    """Warm every configured repo's tree cache in a background thread at startup."""
     def _worker():
         with app.app_context():
-            global _github_tree_cache
-            # Try disk cache first
-            tree, fetched_at = _load_disk_cache()
-            if tree:
-                _github_tree_cache["tree"] = tree
-                _github_tree_cache["fetched_at"] = fetched_at
-                app_logger.info(f"GitHub tree loaded from disk cache: {len(tree)} items")
-                return
-            # Fetch fresh from GitHub
-            _refresh_github_tree_cache()
+            # Single-repo releases kept one file here; per-repo files replaced it.
+            try:
+                os.remove(os.path.join(_github_cache_dir(), "github_tree_cache.json"))
+            except OSError:
+                pass
+            for spec in cbl_repos.get_repos():
+                try:
+                    _refresh_github_tree_cache(spec)
+                except Exception as e:  # one bad repo must not stop the rest
+                    app_logger.warning(f"GitHub tree prefetch failed for {spec}: {e}")
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
 
 
+def _repo_payload(spec):
+    name, ref = cbl_repos.split_repo(spec)
+    entry = _github_tree_cache.get(spec) or {}
+    return {
+        "spec": spec,
+        "name": name,
+        "branch": None if ref == "HEAD" else ref,
+        "url": cbl_repos.html_url(spec),
+        "fetched_at": entry.get("fetched_at"),
+    }
+
+
+def _requested_repo(value):
+    """The configured spec ``value`` names (case-insensitive), the first one
+    when ``value`` is blank, or None. Only configured repos are fetched, so
+    these endpoints are not a general GitHub proxy."""
+    repos = cbl_repos.get_repos()
+    if not value:
+        return repos[0] if repos else None
+    wanted = cbl_repos.normalize_repo(value)
+    for spec in repos:
+        if wanted and spec.lower() == wanted.lower():
+            return spec
+    return None
+
+
+@reading_lists_bp.route('/api/reading-lists/github-repos', methods=['GET'])
+def github_repos():
+    """The repositories the GitHub browser offers."""
+    return jsonify({"success": True,
+                    "repos": [_repo_payload(s) for s in cbl_repos.get_repos()],
+                    "default": cbl_repos.DEFAULT_REPO})
+
+
+@reading_lists_bp.route('/api/reading-lists/github-repos', methods=['POST'])
+def save_github_repos():
+    """Replace the repo list. Body: ``{"repos": ["owner/repo[@branch]" | url, ...]}``."""
+    data = request.get_json(silent=True) or {}
+    raw = data.get("repos")
+    if not isinstance(raw, list):
+        return jsonify({"success": False, "message": "repos must be a list"}), 400
+    specs = []
+    for item in raw:
+        spec = cbl_repos.normalize_repo(item if isinstance(item, str) else "")
+        if not spec:
+            return jsonify({"success": False,
+                            "message": f"Not a GitHub repository: {item!r}. "
+                                       "Use owner/repo, owner/repo@branch or a github.com URL."}), 400
+        if spec.lower() not in (s.lower() for s in specs):
+            specs.append(spec)
+    before = set(cbl_repos.get_repos())
+    if not cbl_repos.set_repos(specs):
+        return jsonify({"success": False, "message": "Could not save the repository list"}), 500
+    for gone in before - set(specs):
+        _forget_tree(gone)
+    return jsonify({"success": True, "repos": [_repo_payload(s) for s in specs]})
+
+
 @reading_lists_bp.route('/api/reading-lists/github-tree')
 def github_tree():
-    """Proxy endpoint to browse DieselTech/CBL-ReadingLists repo tree."""
-    global _github_tree_cache
+    """Proxy endpoint to browse a configured repo's tree.
 
-    now = time_module.time()
+    ``?repo=owner/repo[@branch]`` picks the repo (default: the first one);
+    ``?refresh=1`` bypasses the cache.
+    """
+    spec = _requested_repo(request.args.get("repo", ""))
+    if not spec:
+        message = ("No GitHub repositories configured" if not cbl_repos.get_repos()
+                   else "Unknown repository")
+        return jsonify({"success": False, "message": message}), 404
+    force = request.args.get("refresh") in ("1", "true")
 
-    # Serve from memory cache if fresh
-    if _github_tree_cache["tree"] is not None and (now - _github_tree_cache["fetched_at"]) < _GITHUB_TREE_TTL:
-        return jsonify({"success": True, "tree": _github_tree_cache["tree"]})
+    def payload(entry, **extra):
+        return jsonify({"success": True, "repo": spec, "tree": entry["tree"],
+                        "fetched_at": entry["fetched_at"],
+                        "truncated": bool(entry.get("truncated")), **extra})
 
-    # Try disk cache
-    tree, fetched_at = _load_disk_cache()
-    if tree:
-        _github_tree_cache["tree"] = tree
-        _github_tree_cache["fetched_at"] = fetched_at
-        # Refresh in background for next time
-        threading.Thread(target=lambda: _refresh_github_tree_cache(), daemon=True).start()
-        return jsonify({"success": True, "tree": tree})
+    if not force:
+        entry = _cached_tree(spec)
+        if entry is not None:
+            return payload(entry)
 
-    # No cache — fetch synchronously
-    tree = _refresh_github_tree_cache()
-    if tree:
-        return jsonify({"success": True, "tree": tree})
+    try:
+        entry = _refresh_github_tree_cache(spec, force=force)
+    except GithubTreeError as e:
+        app_logger.warning(f"GitHub tree fetch failed for {spec}: {e}")
+        # A failed fetch (most often the unauthenticated rate limit) still has
+        # the tree it was meant to replace, however old; hand that back with
+        # the error. Not only for Refresh: a plain load after the TTL fails
+        # the same way, and an old tree beats a repo that cannot be browsed.
+        stale = _cached_tree(spec, max_age=None)
+        if stale is not None:
+            return payload(stale, refresh_error=str(e))
+        return jsonify({"success": False, "repo": spec, "message": str(e)}), 502
+    return payload(entry)
 
-    return jsonify({"success": False, "message": "Failed to fetch repository from GitHub"}), 500
+
+def _is_repo_cbl_path(path):
+    """A relative ``.cbl`` path inside a repo: no empty, '.' or '..' segment."""
+    if not isinstance(path, str) or not path.lower().endswith(".cbl") or "\\" in path:
+        return False
+    return all(seg not in ("", ".", "..") for seg in path.split("/"))
 
 
 @reading_lists_bp.route('/api/reading-lists/import-batch', methods=['POST'])
 def import_batch():
-    """Import multiple CBL files from the DieselTech repo."""
-    data = request.json
-    files = data.get('files', []) if data else []
+    """Import multiple CBL files from a configured GitHub repo.
+
+    Body: ``{"repo": "owner/repo[@branch]", "files": [path, ...]}``; ``repo``
+    defaults to the first configured one.
+    """
+    data = request.get_json(silent=True) or {}
+    files = data.get('files', [])
 
     if not files:
         return jsonify({'success': False, 'message': 'No files selected'})
+    if not isinstance(files, list):
+        return jsonify({'success': False, 'message': 'files must be a list'}), 400
+
+    repo = data.get('repo') or ''
+    spec = _requested_repo(repo) if isinstance(repo, str) else None
+    if not spec:
+        return jsonify({'success': False, 'message': 'Unknown repository'}), 400
+
+    # Check every path before starting any thread. A '..' segment would
+    # survive quoting and be normalised away by urllib3, reaching another
+    # repo on the raw host.
+    bad = [p for p in files if not _is_repo_cbl_path(p)]
+    if bad:
+        return jsonify({'success': False,
+                        'message': f'Not a reading list path: {bad[0]!r}'}), 400
 
     rename_pattern = current_app.config.get('CUSTOM_RENAME_PATTERN', '{series_name} {issue_number}')
     tasks = []
 
-    for file_path in files:
-        raw_url = f"https://raw.githubusercontent.com/DieselTech/CBL-ReadingLists/main/{file_path}"
+    # One task per file: the same path twice would be two imports of one list.
+    for file_path in dict.fromkeys(files):
+        # raw_file_url quotes the path: CBL names carry '#' ("Part #01"),
+        # which an unquoted URL reads as a fragment.
+        raw_url = cbl_repos.raw_file_url(spec, file_path)
         filename = file_path.split('/')[-1]
         task_id = str(uuid.uuid4())
         import_tasks[task_id] = {
@@ -1025,8 +1240,23 @@ def sync_list(list_id):
 
 def process_sync(task_id, reading_list, result, rename_pattern):
     """Background worker applying a probed change to a reading list."""
-    op_id = None
     _import_semaphore.acquire()
+    try:
+        _run_sync(task_id, reading_list, result, rename_pattern)
+    finally:
+        _import_semaphore.release()
+
+
+def _run_sync(task_id, reading_list, result, rename_pattern, reimport=False):
+    """Apply a probed change to a reading list, reporting through ``task_id``.
+
+    Takes no semaphore itself, because ``_import_semaphore`` is not
+    re-entrant and most callers hold it: ``process_sync`` and the batch,
+    Metron and ComicVine import workers. A single upload or URL import
+    (``upload_list``, ``import_list``) reaches this on its own thread with no
+    slot, one thread per request, exactly as its first import runs.
+    """
+    op_id = None
     try:
         import_tasks[task_id]['status'] = 'processing'
         list_name = reading_list.get('name') or f"List {reading_list['id']}"
@@ -1051,6 +1281,7 @@ def process_sync(task_id, reading_list, result, rename_pattern):
         import_tasks[task_id]['list_name'] = list_name
         import_tasks[task_id]['added'] = outcome['added']
         import_tasks[task_id]['removed'] = outcome['removed']
+        import_tasks[task_id]['existing'] = reimport
         import_tasks[task_id]['message'] = (
             f"Synced: {outcome['added']} added, {outcome['removed']} removed"
         )
@@ -1066,8 +1297,49 @@ def process_sync(task_id, reading_list, result, rename_pattern):
         import_tasks[task_id]['message'] = str(e)
         if op_id:
             app_state.complete_operation(op_id, error=True)
-    finally:
-        _import_semaphore.release()
+
+
+def _reimport_into_existing(task_id, source, rename_pattern, kind, ident, payload,
+                            token, content_hash=None):
+    """Re-sync the list already imported from ``source`` instead of adding a
+    duplicate. Returns True when one existed and the task is finished.
+
+    Every importer calls this once it has made the cheap fetch the sync probe
+    would make, and hands that over as the probe's ``payload`` and ``token``,
+    so nothing is fetched twice. The sync is forced: a re-import is an
+    explicit request, and it is also what repairs a list whose first import
+    was cut short (an empty list left by a restart). Hand-mapped entries and
+    the list's name are kept, exactly as for the Sync button.
+    """
+    existing = reading_list_sync.find_existing_list(source, content_hash=content_hash)
+    if not existing:
+        return False
+
+    app_logger.info(
+        f"[Import {task_id[:8]}] '{existing['name']}' (id={existing['id']}) was "
+        f"already imported from this source; updating it instead"
+    )
+    if kind is None:
+        if existing.get('source_version'):
+            # The same file uploaded twice: nothing to sync, nothing to add.
+            import_tasks[task_id].update({
+                'status': 'complete', 'existing': True,
+                'list_id': existing['id'], 'list_name': existing['name'],
+                'message': 'Already imported, unchanged',
+            })
+            return True
+        # source_hash is written with the row and source_version only after
+        # the entries: this upload was cut short (or predates the column).
+        # Fill it from the uploaded content, which a CBL sync knows how to do.
+        kind = reading_list_sync.GITHUB
+
+    result = reading_list_sync.ProbeResult(
+        kind=kind, ident=ident, token=token,
+        stored=reading_list_sync.stored_token(existing),
+        payload=payload, changed=True,
+    )
+    _run_sync(task_id, existing, result, rename_pattern, reimport=True)
+    return True
 
 
 @reading_lists_bp.route('/api/reading-lists/<int:list_id>/rematch', methods=['POST'])
@@ -1239,6 +1511,7 @@ def _metron_import_worker(task_id, list_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api, list_id, *a, **k: f"metron-list:{list_id}")
 def process_metron_import(task_id, api, list_id, rename_pattern):
     """Background worker to import a reading list from Metron."""
     op_id = None
@@ -1247,11 +1520,24 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
         import_tasks[task_id]['status'] = 'processing'
         import_tasks[task_id]['message'] = 'Fetching reading list details...'
 
+        source = f"metron://reading-list/{list_id}"
+        if reading_list_sync.find_existing_list(source):
+            # This will be a re-sync, so it must not be answered from
+            # mokkari's 1-day cache (see reading_list_sync.probe). The purge
+            # takes the detail and the items the sync reads next.
+            purge_reading_list_cache(api=api)
+
         # Fetch list detail
         detail = fetch_reading_list_detail(api, list_id)
         if not detail:
             import_tasks[task_id]['status'] = 'error'
             import_tasks[task_id]['message'] = f'Failed to fetch reading list {list_id}'
+            return
+
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.METRON_LIST,
+                int(list_id), {"api": api, "detail": detail},
+                reading_list_sync.metron_list_token(detail)):
             return
 
         list_name = detail.get('name', f'Metron List {list_id}')
@@ -1268,7 +1554,6 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"metron://reading-list/{list_id}"
         db_list_id = create_reading_list(list_name, source=source)
         if not db_list_id:
             app_logger.error(f"[Metron import {task_id[:8]}] Failed to create reading list")
@@ -1418,6 +1703,7 @@ def _metron_arc_import_worker(task_id, arc_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api, arc_id, *a, **k: f"metron-arc:{arc_id}")
 def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
     """Background worker to import a story arc from Metron."""
     op_id = None
@@ -1435,9 +1721,20 @@ def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
 
         arc_name = detail.get('name', f'Metron Arc {arc_id}')
 
+        source = f"metron://arc/{arc_id}"
+        if reading_list_sync.find_existing_list(source):
+            # A re-sync must see the arc as it is now, not mokkari's cached copy.
+            purge_arc_issues_cache(arc_id, api=api)
+
         # Fetch issues
         import_tasks[task_id]['message'] = 'Fetching story arc issues...'
         issues = fetch_arc_issues(api, arc_id)
+
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.METRON_ARC,
+                int(arc_id), {"api": api, "issues": issues},
+                reading_list_sync.metron_arc_token(issues)):
+            return
 
         total = len(issues)
         op_id = app_state.register_operation("import", f"Import: {arc_name}", total=total)
@@ -1447,7 +1744,6 @@ def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"metron://arc/{arc_id}"
         db_list_id = create_reading_list(arc_name, source=source)
         if not db_list_id:
             app_logger.error(f"[Metron arc import {task_id[:8]}] Failed to create reading list")
@@ -1587,6 +1883,7 @@ def _cv_arc_import_worker(task_id, arc_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api_key, arc_id, *a, **k: f"comicvine-arc:{arc_id}")
 def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
     """Background worker to import a story arc from ComicVine."""
     op_id = None
@@ -1600,6 +1897,13 @@ def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
         if not detail:
             import_tasks[task_id]['status'] = 'error'
             import_tasks[task_id]['message'] = f'Failed to fetch story arc {arc_id}'
+            return
+
+        source = f"comicvine://arc/{arc_id}"
+        if _reimport_into_existing(
+                task_id, source, rename_pattern, reading_list_sync.COMICVINE_ARC,
+                int(arc_id), {"api_key": api_key, "detail": detail},
+                reading_list_sync.comicvine_arc_token(detail)):
             return
 
         arc_name = detail.get('name', f'ComicVine Arc {arc_id}')
@@ -1616,7 +1920,6 @@ def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
         import_tasks[task_id]['processed'] = 0
 
         # Create reading list
-        source = f"comicvine://arc/{arc_id}"
         db_list_id = create_reading_list(arc_name, source=source)
         if not db_list_id:
             app_logger.error(f"[CV arc import {task_id[:8]}] Failed to create reading list")

@@ -17012,6 +17012,33 @@ def get_reading_lists_with_source():
         return []
 
 
+def get_reading_list_sources(user_id=None):
+    """``[{id, name, source, source_hash, source_version}]`` for every list of
+    the current (or given) user that has a source, oldest first.
+
+    For the import de-duplication in ``core.reading_list_sync``. Returns None
+    (not ``[]``) when the read fails, so a caller cannot mistake an error for
+    "no list has this source" and import a duplicate.
+    """
+    try:
+        uid = _resolve_user_id(user_id)
+        with db_conn() as conn:
+            if not conn:
+                return None
+            # On the cursor, not the connection: a connection can be shared.
+            cur = conn.cursor()
+            cur.row_factory = sqlite3.Row
+            rows = cur.execute(
+                "SELECT id, name, source, source_hash, source_version FROM reading_lists "
+                "WHERE user_id = ? AND source IS NOT NULL AND source != '' ORDER BY id",
+                (uid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as e:
+        app_logger.error(f"Error reading reading-list sources: {e}")
+        return None
+
+
 def sync_reading_list_entries(list_id, new_entries, preserve_manual=True):
     """
     Sync reading list entries by diffing existing entries against new ones.
@@ -17077,7 +17104,8 @@ def sync_reading_list_entries(list_id, new_entries, preserve_manual=True):
             c.execute("DELETE FROM reading_list_entries WHERE id = ?", (entry["id"],))
             removed_count += 1
 
-        # Add new entries
+        # Add new entries, remembering each row id for the reorder below
+        added_ids = {}
         for key in to_add:
             entry = new_by_key[key]
             c.execute(
@@ -17098,6 +17126,7 @@ def sync_reading_list_entries(list_id, new_entries, preserve_manual=True):
                     entry.get("matched_file_path"),
                 ),
             )
+            added_ids[key] = c.lastrowid
             added_count += 1
 
         # A kept entry may predate the id columns: fill what the source now
@@ -17126,21 +17155,13 @@ def sync_reading_list_entries(list_id, new_entries, preserve_manual=True):
                     "UPDATE reading_list_entries SET sort_order = ? WHERE id = ?",
                     (sort_idx, existing_by_key[key]["id"]),
                 )
-            elif key in to_add:
-                # Update newly added entries sort order
+            elif key in added_ids:
+                # By the id the insert returned: UPDATE ... ORDER BY ... LIMIT
+                # only parses on SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT,
+                # and elsewhere it failed every sync that added an entry.
                 c.execute(
-                    """UPDATE reading_list_entries SET sort_order = ?
-                    WHERE reading_list_id = ? AND series = ? AND issue_number = ?
-                    AND COALESCE(volume, '') = ? AND COALESCE(year, '') = ?
-                    ORDER BY id DESC LIMIT 1""",
-                    (
-                        sort_idx,
-                        list_id,
-                        new_by_key[key].get("series"),
-                        new_by_key[key].get("issue_number"),
-                        str(new_by_key[key].get("volume") or ""),
-                        str(new_by_key[key].get("year") or ""),
-                    ),
+                    "UPDATE reading_list_entries SET sort_order = ? WHERE id = ?",
+                    (sort_idx, added_ids[key]),
                 )
 
         # Handle entries with manual_override that were kept despite being removed from new CBL
