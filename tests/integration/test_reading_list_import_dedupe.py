@@ -96,13 +96,17 @@ class TestFindExistingList:
         assert find_existing_list(SPELLINGS[0], user_id=1) is None
 
 
-def _run_import(source, content=CBL, filename="DC You.cbl"):
+def _import_unpatched(source, content=CBL, filename="DC You.cbl"):
     import routes.reading_lists as rl
     task_id = str(uuid.uuid4())
     rl.import_tasks[task_id] = {"status": "pending", "message": "", "processed": 0, "total": 0}
-    with patch("models.cbl.CBLLoader.match_file", return_value=None):
-        rl.process_cbl_import(task_id, content, filename, source, "{series_name} {issue_number}")
+    rl.process_cbl_import(task_id, content, filename, source, "{series_name} {issue_number}")
     return rl.import_tasks[task_id]
+
+
+def _run_import(source, content=CBL, filename="DC You.cbl"):
+    with patch("models.cbl.CBLLoader.match_file", return_value=None):
+        return _import_unpatched(source, content, filename)
 
 
 def _lists(db_connection):
@@ -189,13 +193,16 @@ class TestReimport:
         import threading
         results = []
         threads = [
-            threading.Thread(target=lambda s=s: results.append(_run_import(s)))
+            threading.Thread(target=lambda s=s: results.append(_import_unpatched(s)))
             for s in (SPELLINGS[0], SPELLINGS[2], SPELLINGS[3])
         ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(60)
+        # Patched once, here: mock.patch is not thread-safe, and entering it
+        # from three threads left the mock on CBLLoader for every later test.
+        with patch("models.cbl.CBLLoader.match_file", return_value=None):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
         assert [r["status"] for r in results] == ["complete"] * 3
         assert len(_lists(db_connection)) == 1
         assert sum(1 for r in results if r.get("existing")) == 2
