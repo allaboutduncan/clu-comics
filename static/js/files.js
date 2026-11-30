@@ -4120,6 +4120,12 @@ function searchGCDMetadata(filePath, fileName) {
   // Parse series name and issue from filename
   const nameWithoutExt = fileName.replace(/\.(cbz|cbr)$/i, '');
 
+  // This search is not part of the provider cascade, but its selection modal
+  // (selectGCDSeries) reports to window._cluMetadata. Replace whatever
+  // contract an earlier cascade left behind, or that one runs for this file:
+  // a rename prompt built from another file's name, another panel's library.
+  window._cluMetadata = {};
+
   // Auto-search without confirmation
 
   // Show a simple loading indicator
@@ -5036,7 +5042,11 @@ function selectGCDSeries(filePath, fileName, seriesId, issueNumber) {
     .then(data => {
       document.body.removeChild(loadingToast);
 
-      if (data.success) {
+      if (data.success && data.skipped) {
+        // The file already carries trusted metadata and nothing was written:
+        // no "added" toast, and no contract call (it would reload or rename).
+        CLU.showToast('GCD Search', `"${fileName}" already has metadata. Nothing was changed.`, 'info', 5000);
+      } else if (data.success) {
         // Show success message
         CLU.showToast('GCD Search Success', `Added metadata to "${fileName}". Series: ${data.metadata?.series || 'Unknown'}, issue ${data.metadata?.issue || 'Unknown'}, title ${data.metadata?.title || 'Unknown'}, publisher ${data.metadata?.publisher || 'Unknown'}`, 'success', 5000);
         notifyMetadataContract(filePath, data);

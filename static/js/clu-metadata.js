@@ -1745,7 +1745,13 @@
    * @param {function} [onSettled] Called (ok) once the rename finished, either way
    */
   CLU.renameAfterMetadata = function (filePath, oldName, newName, onRenamed, onSettled) {
+    // Exactly once. The callbacks run in their own step below, after the
+    // catch: a throw from onRenamed must not be reported as a failed rename
+    // (the file is already renamed on disk), nor settle a second time.
+    var done = false;
     var settled = function (ok) {
+      if (done) return;
+      done = true;
       if (typeof onSettled === 'function') onSettled(ok);
     };
     var directory = filePath.substring(0, filePath.lastIndexOf('/'));
@@ -1767,19 +1773,24 @@
       .then(function (data) {
         if (data.success) {
           CLU.showToast('File Renamed', 'Successfully renamed to: ' + newName, 'success');
-          if (typeof onRenamed === 'function') {
-            onRenamed(filePath, newPath, newName);
-          }
-          settled(true);
-        } else {
-          CLU.showToast('Rename Failed', data.error || 'Failed to rename file', 'error');
-          settled(false);
+          return true;
         }
+        CLU.showToast('Rename Failed', data.error || 'Failed to rename file', 'error');
+        return false;
       })
       .catch(function (error) {
         console.error('Rename error:', error);
         CLU.showToast('Rename Error', error.message, 'error');
-        settled(false);
+        return false;
+      })
+      .then(function (ok) {
+        try {
+          if (ok && typeof onRenamed === 'function') {
+            onRenamed(filePath, newPath, newName);
+          }
+        } finally {
+          settled(ok);
+        }
       });
   };
 
