@@ -43,6 +43,21 @@ class TestSourceIdentity:
         assert source_identity(f"{BASE}/main/a.cbl") != \
             source_identity("https://raw.githubusercontent.com/other/repo/main/a.cbl")
 
+    def test_another_branch_is_another_list(self):
+        default = source_identity(f"{BASE}/main/a.cbl")
+        assert source_identity(f"{BASE}/dev/a.cbl") == \
+            source_identity(f"{BASE}/refs/heads/dev/a.cbl") == \
+            "github:dieseltech/cbl-readinglists@dev:a.cbl"
+        assert source_identity(f"{BASE}/dev/a.cbl") != default
+
+    @pytest.mark.parametrize("ref", ["HEAD", "main", "master", "refs/heads/main"])
+    def test_every_spelling_of_the_default_branch_is_one(self, ref):
+        assert source_identity(f"{BASE}/{ref}/a.cbl") == "github:dieseltech/cbl-readinglists:a.cbl"
+
+    def test_slash_branch_does_not_collide_with_a_default_branch_folder(self):
+        # o/r@feature/x + a.cbl and the default branch's x/a.cbl share a tail.
+        assert source_identity(f"{BASE}/feature/x/a.cbl") != source_identity(f"{BASE}/main/x/a.cbl")
+
     def test_providers_key_on_their_id(self):
         assert source_identity("metron://reading-list/12") == "metron-list:12"
         assert source_identity("metron://arc/12") == "metron-arc:12"
@@ -144,6 +159,53 @@ class TestReimport:
         assert second["message"] == "Already imported, unchanged"
         assert len(_lists(db_connection)) == 1
 
+    def test_reupload_fills_a_list_left_empty_by_an_interrupted_upload(self, db_connection):
+        """source_hash is written with the row, before any entry: a restart
+        mid-import leaves a matching hash on an empty list."""
+        import hashlib
+        from core.database import create_reading_list
+        list_id = create_reading_list(
+            "DC You", source="DC You.cbl",
+            source_hash=hashlib.sha256(CBL.encode()).hexdigest())
+
+        result = _run_import("DC You.cbl")
+
+        assert result["status"] == "complete", result["message"]
+        assert result["existing"] is True
+        assert result["message"] != "Already imported, unchanged"
+        assert len(_lists(db_connection)) == 1
+        assert _entry_count(db_connection, list_id) == 2
+        # ...and it is finished now, so a third upload has nothing to do.
+        assert _run_import("DC You.cbl")["message"] == "Already imported, unchanged"
+
+    def test_import_from_another_branch_is_a_second_list(self, db_connection):
+        first = _run_import(f"{BASE}/main/DC/You.cbl")
+        second = _run_import(f"{BASE}/dev/DC/You.cbl")
+        assert not second.get("existing")
+        assert second["list_id"] != first["list_id"]
+        assert len(_lists(db_connection)) == 2
+
+    def test_two_imports_of_one_source_at_once_make_one_list(self, db_connection):
+        import threading
+        results = []
+        threads = [
+            threading.Thread(target=lambda s=s: results.append(_run_import(s)))
+            for s in (SPELLINGS[0], SPELLINGS[2], SPELLINGS[3])
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        assert [r["status"] for r in results] == ["complete"] * 3
+        assert len(_lists(db_connection)) == 1
+        assert sum(1 for r in results if r.get("existing")) == 2
+
+    def test_source_locks_do_not_accumulate(self):
+        import routes.reading_lists as rl
+        with rl._source_lock("k"):
+            assert "k" in rl._source_locks
+        assert "k" not in rl._source_locks
+
     def test_edited_upload_with_the_same_name_is_a_new_list(self, db_connection):
         _run_import("DC You.cbl")
         _run_import("DC You.cbl", content=CBL.replace('Number="2"', 'Number="5"'))
@@ -181,20 +243,31 @@ class TestProviderImportersReuseTheExistingList:
         import routes.reading_lists as rl
         existing = {"id": 8, "name": "Arc", "source": "metron://arc/9",
                     "source_hash": None, "source_version": None}
+        calls = []
         with patch.object(rl, "fetch_arc_detail", return_value={"name": "Arc"}), \
-             patch.object(rl, "fetch_arc_issues", return_value=[{"id": 1}]), \
+             patch.object(rl, "purge_arc_issues_cache",
+                          side_effect=lambda *a, **k: calls.append("purge")), \
+             patch.object(rl, "fetch_arc_issues",
+                          side_effect=lambda *a: calls.append("fetch") or [{"id": 1}]), \
              patch.object(rl, "create_reading_list") as create, \
              patch.object(rl.reading_list_sync, "find_existing_list", return_value=existing), \
              patch.object(rl, "_run_sync") as run_sync:
             rl.process_metron_arc_import(self._task(), object(), 9, "{series_name}")
         create.assert_not_called()
         assert run_sync.call_args.args[2].payload["issues"] == [{"id": 1}]
+        # mokkari's 1-day cache must not answer a re-sync.
+        assert calls == ["purge", "fetch"]
 
     def test_metron_list(self):
         import routes.reading_lists as rl
         existing = {"id": 9, "name": "List", "source": "metron://reading-list/3",
                     "source_hash": None, "source_version": None}
-        with patch.object(rl, "fetch_reading_list_detail", return_value={"name": "List", "modified": "x"}), \
+        calls = []
+        with patch.object(rl, "purge_reading_list_cache",
+                          side_effect=lambda *a, **k: calls.append("purge")), \
+             patch.object(rl, "fetch_reading_list_detail",
+                          side_effect=lambda *a: calls.append("fetch")
+                          or {"name": "List", "modified": "x"}), \
              patch.object(rl, "fetch_reading_list_items") as items, \
              patch.object(rl, "create_reading_list") as create, \
              patch.object(rl.reading_list_sync, "find_existing_list", return_value=existing), \
@@ -203,3 +276,12 @@ class TestProviderImportersReuseTheExistingList:
         items.assert_not_called()
         create.assert_not_called()
         assert run_sync.call_args.args[2].kind == "metron-list"
+        assert calls == ["purge", "fetch"]
+
+    def test_first_metron_import_leaves_the_cache_alone(self):
+        import routes.reading_lists as rl
+        with patch.object(rl, "purge_reading_list_cache") as purge, \
+             patch.object(rl, "fetch_reading_list_detail", return_value=None), \
+             patch.object(rl.reading_list_sync, "find_existing_list", return_value=None):
+            rl.process_metron_import(self._task(), object(), 3, "{series_name}")
+        purge.assert_not_called()

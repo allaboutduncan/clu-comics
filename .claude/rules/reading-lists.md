@@ -32,11 +32,21 @@ probe would make, and on a hit hands that payload to `_run_sync` as a forced
 `source_identity`, not on the source string: one CBL was stored as `/main/`,
 `/HEAD/` and `/refs/heads/main/`, with `(` and `%28`, a space and `%20`, and
 each spelling made a duplicate. The GitHub identity is owner/repo
-(case-folded) + the decoded path, and ignores the branch. An upload has no
-identity, so it only matches the same name *and* content. The forced sync is
-also what repairs a list whose first import was killed mid-way (a restart
-leaves it empty). `_run_sync` takes no semaphore because the import worker
-calling it already holds `_import_semaphore`, which is not re-entrant.
+(case-folded) + the branch + the decoded path. `HEAD`, `main` and `master`
+all mean "the default branch" (its real name would cost a request); any other
+ref is its own list, because `owner/repo@dev` can be configured beside
+`owner/repo` and the sync fetches the *stored* URL, so one list for both
+branches flipped between them. An upload has no identity, so it only matches
+the same name *and* content, and counts as "already imported" only when
+`source_version` is stamped: `source_hash` is written with the row, before any
+entry. The forced sync is also what repairs a list whose first import was
+killed mid-way (a restart leaves it empty), uploads included. The Metron
+importers purge mokkari's cache before fetching when the list already exists,
+as `probe` does. `_run_sync` takes no semaphore: `_import_semaphore` is not
+re-entrant and the batch, Metron and ComicVine workers already hold it (a
+single upload or URL import holds none, as for its first import). Each
+importer runs under `_source_lock(identity)`, so two imports of one source at
+once cannot both find "no list yet", and `import_batch` drops repeated paths.
 
 `reading_lists.source_version` holds that token. **It is opaque — compare it,
 never parse it** (`_token_date` is the single exception and tolerates anything).
@@ -134,14 +144,17 @@ on the raw host. Trees are cached per spec (memory + `CACHE_DIR/github_trees/`,
 24h, one lock per spec). The file name is a slug plus a hash of the spec, and
 the JSON records its spec: the slug alone folded `o/r@dev` and `o/r_dev` into
 one file. The entry keeps `truncated`, which is otherwise only seen on a
-refresh. `?refresh=1` is the Refresh button. When it fails and an older tree is
-cached, the route returns that tree with `refresh_error`. The page re-renders
+refresh. `?refresh=1` is the Refresh button. When a fetch fails (a Refresh, or
+a plain load after the TTL) and a tree of any age is cached, the route returns
+that tree with `refresh_error`; the page shows it and toasts the error, keeping
+the copy already on screen if it has one. The page re-renders
 only on a repo switch, so reopening the modal keeps the ticks. Import sends
 `_githubRenderedRepo`, the repo of the tree on screen, so it cannot pair one
 repo's paths with another's name. Raw file URLs go through `raw_file_url`,
 which quotes the path: CBL names carry `#` ("Part #01"), and an unquoted `#`
 is a URL fragment. A stored or pasted URL with a bare `#` (raw or `blob`) is
-repaired to `%23` by `_convert_github_blob_to_raw`.
+repaired to `%23` by `_convert_github_blob_to_raw`, unless the path before it
+already ends in `.cbl`: that is a real fragment (`Event.cbl#L10`) and is dropped.
 
 ### Reading-List Matching
 

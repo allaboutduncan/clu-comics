@@ -61,6 +61,14 @@ class TestParseSource:
         )
         assert ident == "https://raw.githubusercontent.com/D/R/main/Part%20%2301%20(WEB).cbl"
 
+    @pytest.mark.parametrize("source", [
+        "https://github.com/D/R/blob/main/Lists/Event.cbl#L10",
+        "https://raw.githubusercontent.com/D/R/main/Lists/Event.cbl#L10-L20",
+    ])
+    def test_a_real_fragment_after_the_file_name_is_dropped(self, source):
+        _, ident = parse_source(source)
+        assert ident == "https://raw.githubusercontent.com/D/R/main/Lists/Event.cbl"
+
     def test_github_blob_url_with_unquoted_hash_is_repaired(self):
         _, ident = parse_source("https://github.com/D/R/blob/main/Part #01.cbl")
         assert ident == "https://raw.githubusercontent.com/D/R/main/Part %2301.cbl"

@@ -2037,16 +2037,22 @@ function loadGithubTree(force = false) {
         .then(r => r.json())
         .then(data => {
             if (!data.success) throw new Error(data.message || 'Failed to load');
-            if (data.refresh_error) {
-                // Refresh failed; the server answered with the tree it still has.
-                throw new Error(data.refresh_error);
+            // refresh_error: the fetch failed and the server answered with the
+            // tree it still has. Keep the copy already on screen (and its
+            // ticks) if there is one; otherwise that older tree is the tree.
+            const keep = !!data.refresh_error && !!_githubTrees[spec];
+            if (!keep) {
+                _githubTrees[spec] = { tree: data.tree, fetched_at: data.fetched_at, truncated: !!data.truncated };
             }
-            _githubTrees[spec] = { tree: data.tree, fetched_at: data.fetched_at, truncated: !!data.truncated };
             if (spec !== _githubCurrentRepo) return; // the user switched away meanwhile
-            _showGithubTree(spec);
+            if (!keep || _githubRenderedRepo !== spec) _showGithubTree(spec);
             loading.classList.add('d-none');
             content.classList.remove('d-none');
-            if (force) CLU.toast('Repository refreshed', 'success');
+            if (data.refresh_error) {
+                CLU.toast('Showing the saved copy. Refresh failed: ' + data.refresh_error, 'error');
+            } else if (force) {
+                CLU.toast('Repository refreshed', 'success');
+            }
         })
         .catch(err => {
             if (spec !== _githubCurrentRepo) return;

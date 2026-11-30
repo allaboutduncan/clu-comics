@@ -148,6 +148,32 @@ class TestGithubTree:
         assert data["tree"][0]["path"] == "kept.cbl"
         assert "rate limit" in data["refresh_error"]
 
+    @patch("routes.reading_lists.requests.get")
+    def test_failed_load_after_the_ttl_returns_the_expired_tree(self, mock_get, client, repos):
+        """Not only Refresh: an expired tree beats a repo that cannot be browsed."""
+        import routes.reading_lists as rl
+        rl._github_tree_cache[DEFAULT] = {
+            "tree": [{"path": "old.cbl", "type": "blob"}], "fetched_at": 1.0, "truncated": False,
+        }
+        mock_get.return_value = _tree_response([], status=429)
+        resp = client.get("/api/reading-lists/github-tree")
+        data = resp.get_json()
+        assert resp.status_code == 200
+        assert data["tree"][0]["path"] == "old.cbl"
+        assert "rate limit" in data["refresh_error"]
+
+    def test_page_shows_the_tree_sent_with_a_refresh_error(self):
+        """The script used to throw on refresh_error before storing data.tree,
+        so the saved tree only showed in a browser that already had it."""
+        import os
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "static", "js", "reading_list.js"), encoding="utf-8") as f:
+            js = f.read()
+        body = js[js.index("function loadGithubTree("):js.index("const TREE_STEP_PX")]
+        assert not re.search(r"throw\s+new\s+Error\(\s*data\.refresh_error", body)
+        assert "data.refresh_error" in body
+
     def test_disk_cache_names_do_not_collide(self, app):
         import routes.reading_lists as rl
         with app.app_context():
@@ -226,6 +252,15 @@ class TestImportBatch:
         assert len(data["tasks"]) == 2
         assert data["tasks"][0]["filename"] == "Crisis.cbl"
         assert data["tasks"][1]["filename"] == "X-Men.cbl"
+
+    @patch("routes.reading_lists.threading.Thread")
+    def test_import_batch_starts_one_task_per_distinct_file(self, mock_thread, client, repos):
+        resp = client.post(
+            "/api/reading-lists/import-batch",
+            json={"files": ["DC/Crisis.cbl", "Marvel/X-Men.cbl", "DC/Crisis.cbl"]},
+        )
+        assert [t["filename"] for t in resp.get_json()["tasks"]] == ["Crisis.cbl", "X-Men.cbl"]
+        assert mock_thread.call_count == 2
 
     @patch("routes.reading_lists.threading.Thread")
     def test_import_batch_quotes_hash_in_path(self, mock_thread, client, repos):

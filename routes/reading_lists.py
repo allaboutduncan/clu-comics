@@ -6,6 +6,8 @@ import json
 import uuid
 import hashlib
 import threading
+import contextlib
+import functools
 import time as time_module
 from urllib.parse import urlparse
 from helpers.paging import DEFAULT_PER_PAGE, PAGE_SIZES, per_page_from
@@ -62,6 +64,8 @@ from models.metron import (
     fetch_arcs,
     fetch_arc_detail,
     fetch_arc_issues,
+    purge_reading_list_cache,
+    purge_arc_issues_cache,
 )
 from models.comicvine import (
     is_comicvine_configured,
@@ -106,6 +110,54 @@ _github_tree_locks_guard = threading.Lock()
 
 # Semaphore to limit concurrent batch imports
 _import_semaphore = threading.Semaphore(5)
+
+# One import of a given source at a time. Every importer looks for the list
+# already imported from its source and creates one only when there is none;
+# two imports of one source running together (Import clicked twice) both saw
+# "none" and made two lists. The second now waits, finds the first one's list
+# and re-syncs it. In-memory, like the semaphore: CLU runs one worker.
+# {key: [lock, holders + waiters]}; an entry goes when nobody wants it.
+_source_locks = {}
+_source_locks_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def _source_lock(key):
+    with _source_locks_guard:
+        slot = _source_locks.setdefault(key, [threading.Lock(), 0])
+        slot[1] += 1
+    try:
+        with slot[0]:
+            yield
+    finally:
+        with _source_locks_guard:
+            slot[1] -= 1
+            if not slot[1]:
+                _source_locks.pop(key, None)
+
+
+def _one_import_per_source(key_of):
+    """Run an import worker under the ``_source_lock`` of the source it names.
+
+    ``key_of`` gets the worker's own arguments. Never taken while waiting for
+    ``_import_semaphore`` (workers take the semaphore first), so the two
+    cannot deadlock.
+    """
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with _source_lock(key_of(*args, **kwargs)):
+                return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def _cbl_import_key(task_id, content, filename, source, rename_pattern=None):
+    """The source's identity, or name + content for an upload (which has none)."""
+    identity = reading_list_sync.source_identity(source)
+    if identity:
+        return identity
+    return f"upload:{source}:{hashlib.sha256(content.encode()).hexdigest()}"
 
 
 def _save_import_entries(list_id, entries):
@@ -225,6 +277,7 @@ def view_list(list_id):
     return render_template('reading_list_view.html', reading_list=reading_list,
                            syncable=syncable)
 
+@_one_import_per_source(_cbl_import_key)
 def process_cbl_import(task_id, content, filename, source, rename_pattern=None):
     """Background worker to process CBL import."""
     op_id = None
@@ -1032,9 +1085,11 @@ def github_tree():
         entry = _refresh_github_tree_cache(spec, force=force)
     except GithubTreeError as e:
         app_logger.warning(f"GitHub tree fetch failed for {spec}: {e}")
-        # A failed Refresh (most often the unauthenticated rate limit) still
-        # has the tree it was meant to replace; hand that back with the error.
-        stale = _cached_tree(spec, max_age=None) if force else None
+        # A failed fetch (most often the unauthenticated rate limit) still has
+        # the tree it was meant to replace, however old; hand that back with
+        # the error. Not only for Refresh: a plain load after the TTL fails
+        # the same way, and an old tree beats a repo that cannot be browsed.
+        stale = _cached_tree(spec, max_age=None)
         if stale is not None:
             return payload(stale, refresh_error=str(e))
         return jsonify({"success": False, "repo": spec, "message": str(e)}), 502
@@ -1079,7 +1134,8 @@ def import_batch():
     rename_pattern = current_app.config.get('CUSTOM_RENAME_PATTERN', '{series_name} {issue_number}')
     tasks = []
 
-    for file_path in files:
+    # One task per file: the same path twice would be two imports of one list.
+    for file_path in dict.fromkeys(files):
         # raw_file_url quotes the path: CBL names carry '#' ("Part #01"),
         # which an unquoted URL reads as a fragment.
         raw_url = cbl_repos.raw_file_url(spec, file_path)
@@ -1194,9 +1250,11 @@ def process_sync(task_id, reading_list, result, rename_pattern):
 def _run_sync(task_id, reading_list, result, rename_pattern, reimport=False):
     """Apply a probed change to a reading list, reporting through ``task_id``.
 
-    The caller holds ``_import_semaphore``: ``process_sync`` takes it, and an
-    import worker re-importing an existing list already holds it (the
-    semaphore is not re-entrant).
+    Takes no semaphore itself, because ``_import_semaphore`` is not
+    re-entrant and most callers hold it: ``process_sync`` and the batch,
+    Metron and ComicVine import workers. A single upload or URL import
+    (``upload_list``, ``import_list``) reaches this on its own thread with no
+    slot, one thread per request, exactly as its first import runs.
     """
     op_id = None
     try:
@@ -1262,13 +1320,18 @@ def _reimport_into_existing(task_id, source, rename_pattern, kind, ident, payloa
         f"already imported from this source; updating it instead"
     )
     if kind is None:
-        # The same file uploaded twice: nothing to sync, nothing to add.
-        import_tasks[task_id].update({
-            'status': 'complete', 'existing': True,
-            'list_id': existing['id'], 'list_name': existing['name'],
-            'message': 'Already imported, unchanged',
-        })
-        return True
+        if existing.get('source_version'):
+            # The same file uploaded twice: nothing to sync, nothing to add.
+            import_tasks[task_id].update({
+                'status': 'complete', 'existing': True,
+                'list_id': existing['id'], 'list_name': existing['name'],
+                'message': 'Already imported, unchanged',
+            })
+            return True
+        # source_hash is written with the row and source_version only after
+        # the entries: this upload was cut short (or predates the column).
+        # Fill it from the uploaded content, which a CBL sync knows how to do.
+        kind = reading_list_sync.GITHUB
 
     result = reading_list_sync.ProbeResult(
         kind=kind, ident=ident, token=token,
@@ -1448,6 +1511,7 @@ def _metron_import_worker(task_id, list_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api, list_id, *a, **k: f"metron-list:{list_id}")
 def process_metron_import(task_id, api, list_id, rename_pattern):
     """Background worker to import a reading list from Metron."""
     op_id = None
@@ -1456,6 +1520,13 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
         import_tasks[task_id]['status'] = 'processing'
         import_tasks[task_id]['message'] = 'Fetching reading list details...'
 
+        source = f"metron://reading-list/{list_id}"
+        if reading_list_sync.find_existing_list(source):
+            # This will be a re-sync, so it must not be answered from
+            # mokkari's 1-day cache (see reading_list_sync.probe). The purge
+            # takes the detail and the items the sync reads next.
+            purge_reading_list_cache(api=api)
+
         # Fetch list detail
         detail = fetch_reading_list_detail(api, list_id)
         if not detail:
@@ -1463,7 +1534,6 @@ def process_metron_import(task_id, api, list_id, rename_pattern):
             import_tasks[task_id]['message'] = f'Failed to fetch reading list {list_id}'
             return
 
-        source = f"metron://reading-list/{list_id}"
         if _reimport_into_existing(
                 task_id, source, rename_pattern, reading_list_sync.METRON_LIST,
                 int(list_id), {"api": api, "detail": detail},
@@ -1633,6 +1703,7 @@ def _metron_arc_import_worker(task_id, arc_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api, arc_id, *a, **k: f"metron-arc:{arc_id}")
 def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
     """Background worker to import a story arc from Metron."""
     op_id = None
@@ -1650,11 +1721,15 @@ def process_metron_arc_import(task_id, api, arc_id, rename_pattern):
 
         arc_name = detail.get('name', f'Metron Arc {arc_id}')
 
+        source = f"metron://arc/{arc_id}"
+        if reading_list_sync.find_existing_list(source):
+            # A re-sync must see the arc as it is now, not mokkari's cached copy.
+            purge_arc_issues_cache(arc_id, api=api)
+
         # Fetch issues
         import_tasks[task_id]['message'] = 'Fetching story arc issues...'
         issues = fetch_arc_issues(api, arc_id)
 
-        source = f"metron://arc/{arc_id}"
         if _reimport_into_existing(
                 task_id, source, rename_pattern, reading_list_sync.METRON_ARC,
                 int(arc_id), {"api": api, "issues": issues},
@@ -1808,6 +1883,7 @@ def _cv_arc_import_worker(task_id, arc_id, rename_pattern, app):
         _import_semaphore.release()
 
 
+@_one_import_per_source(lambda task_id, api_key, arc_id, *a, **k: f"comicvine-arc:{arc_id}")
 def process_cv_arc_import(task_id, api_key, arc_id, rename_pattern):
     """Background worker to import a story arc from ComicVine."""
     op_id = None

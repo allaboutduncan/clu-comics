@@ -85,7 +85,9 @@ def _convert_github_blob_to_raw(url):
     """Convert a github.com blob URL to a raw.githubusercontent.com URL.
 
     Only transforms URLs whose hostname is exactly github.com and whose path
-    contains /blob/.  A raw URL with an unquoted '#' gets it escaped to %23.
+    contains /blob/.  A raw URL with an unquoted '#' gets it escaped to %23,
+    unless what precedes it is already a whole ``.cbl`` path: then it is a
+    real fragment (a pasted ``#L10`` line anchor) and is dropped.
     Returns the URL unchanged otherwise.
     """
     try:
@@ -96,7 +98,10 @@ def _convert_github_blob_to_raw(url):
                 netloc="raw.githubusercontent.com", path=new_path
             ).geturl()
             parsed = urlparse(url)
-        if parsed.hostname == "raw.githubusercontent.com" and parsed.fragment:
+        if parsed.hostname == "raw.githubusercontent.com" and "#" in url:
+            if parsed.path.lower().endswith(".cbl"):
+                # "Event.cbl#L10": the file name is complete before the '#'.
+                return url.split("#", 1)[0]
             # A raw file has no fragment: a '#' here is part of the file name
             # ("Part #01"), stored unquoted by imports before it was escaped.
             return url.replace("#", "%23")
@@ -149,6 +154,10 @@ def is_syncable(source):
 # ---------------------------------------------------------------------------
 
 
+# Spellings of "the default branch" in a raw URL. See ``source_identity``.
+_DEFAULT_REFS = frozenset({"HEAD", "main", "master"})
+
+
 def source_identity(source):
     """A key that is equal for every spelling of one source, or None.
 
@@ -156,11 +165,19 @@ def source_identity(source):
     raw URL, ``/main/``, ``/HEAD/`` or ``/refs/heads/main/``, ``(`` or ``%28``,
     a space or ``%20``, a bare ``#`` or ``%23``. Re-importing under a new
     spelling made a duplicate list. The GitHub key is owner/repo (GitHub is
-    case-insensitive there) plus the decoded file path, and **ignores the
-    branch**: the default branch is spelled ``HEAD`` or by name, and one file
-    on two branches of one repo is the same list for any practical purpose.
-    A ref containing ``/`` cannot be told apart from the path in a raw URL
-    except in the ``refs/heads/<ref>/`` form; those are rare enough to accept.
+    case-insensitive there), the branch, and the decoded file path.
+
+    The branch is part of the key because ``owner/repo@dev`` is a repo the
+    browser can be pointed at beside ``owner/repo``: keyed without it, an
+    import from one branch rewrote the list imported from the other, and the
+    next sync (which fetches the *stored* URL) rewrote it back. The default
+    branch has no one spelling, and finding its name costs a request, so
+    ``HEAD``, ``main`` and ``master`` all count as "the default branch"
+    (``_DEFAULT_REFS``). A repo whose default is called something else can
+    still get two lists for one file, one per spelling; that is the cheap
+    side to be wrong on. A ref containing ``/`` cannot be told apart from the
+    path in a raw URL, so its first segment is taken as the ref -- every
+    spelling of it agrees, and it no longer collides with the default branch.
 
     Metron and ComicVine sources key on the provider id. An uploaded file has
     no identity -- its "source" is just the name it was uploaded under.
@@ -180,10 +197,10 @@ def source_identity(source):
     if parsed.hostname == "raw.githubusercontent.com" and len(parts) >= 4:
         owner, repo, rest = parts[0], parts[1], parts[2:]
         if rest[:2] == ["refs", "heads"] and len(rest) >= 4:
-            rest = rest[3:]
-        else:
-            rest = rest[1:]
-        return f"github:{owner.lower()}/{repo.lower()}:{'/'.join(rest)}"
+            rest = rest[2:]
+        ref, rest = rest[0], rest[1:]
+        branch = "" if ref in _DEFAULT_REFS else f"@{ref}"
+        return f"github:{owner.lower()}/{repo.lower()}{branch}:{'/'.join(rest)}"
     # Anything else on github.com (not a blob, which parse_source converted).
     return f"github:{parsed.hostname}{'/'.join([''] + parts)}"
 
@@ -194,7 +211,9 @@ def find_existing_list(source, content_hash=None, user_id=None):
     For a syncable source that is any list whose source has the same
     :func:`source_identity`. An uploaded file has none, so it only matches a
     list uploaded under the same name **with the same content** -- the same
-    file uploaded twice; an edited file of the same name is a new list.
+    file uploaded twice; an edited file of the same name is a new list. The
+    row's ``source_version`` says whether that first upload ever finished:
+    ``source_hash`` is written when the row is created, before any entry.
 
     A failed read returns None, i.e. the import goes ahead: a duplicate is a
     mess, but refusing every import while the database is unhappy is worse.
