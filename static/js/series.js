@@ -463,10 +463,16 @@ function refreshCollectionStatus() {
                                             </button>
                                             <div class="dropdown d-inline-block">
                                                 <button aria-label="More options" class="btn btn-sm btn-outline-secondary" type="button"
-                                                    data-bs-toggle="dropdown" aria-expanded="false" title="More options">
+                                                    data-bs-toggle="dropdown" aria-expanded="false" title="More options"
+                                                    data-bs-popper-config='{"strategy":"fixed"}'>
                                                     <i class="bi bi-three-dots-vertical"></i>
                                                 </button>
                                                 <ul class="dropdown-menu dropdown-menu-end shadow">
+                                                    <li><a class="dropdown-item" href="#"
+                                                            onclick="fetchIssueMetadata(this.closest('[data-issue-path]').dataset.issuePath); return false;">
+                                                            <i class="bi bi-cloud-download me-2"></i>Fetch Metadata
+                                                        </a></li>
+                                                    <li><hr class="dropdown-divider"></li>
                                                     <li><a class="dropdown-item" href="#"
                                                             onclick="executeIssueScript('crop', this.closest('[data-issue-path]').dataset.issuePath); return false;">
                                                             <i class="bi bi-crop me-2"></i>Crop Cover
@@ -522,7 +528,8 @@ function refreshCollectionStatus() {
                                                 <i class="bi bi-search"></i>
                                             </button>
                                             <button class="btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split"
-                                                data-bs-toggle="dropdown" aria-expanded="false" title="Mark issue">
+                                                data-bs-toggle="dropdown" aria-expanded="false" title="Mark issue"
+                                                data-bs-popper-config='{"strategy":"fixed"}'>
                                                 <span class="visually-hidden">Toggle Dropdown</span>
                                             </button>
                                             <ul class="dropdown-menu dropdown-menu-end shadow">
@@ -616,6 +623,109 @@ function viewIssueFile(filePath, issueNumber) {
  */
 function editIssueFile(filePath) {
     openEditModal(filePath);
+}
+
+// How long a failed rename's error toast stays up before the page reloads.
+const ISSUE_RENAME_FAILED_RELOAD_MS = 6000;
+
+/**
+ * The reload that follows Fetch Metadata, held back while the page is busy.
+ *
+ * A reload aborts every request the page still has open and closes any modal.
+ * Fetching a second issue while the first is searching used to lose the
+ * second one's client-driven rename (the server still wrote its ComicInfo),
+ * or shut its series selection modal mid-pick. So the reload waits until no
+ * write request is in flight and no modal is open, and re-checks when its
+ * timer fires: a response handler may have started the next request (the
+ * rename) or opened a selection modal in the meantime.
+ *
+ * "In flight" is every non-GET fetch, counted by a wrapper installed on the
+ * first Fetch Metadata. The cascade's requests are spread over
+ * clu-metadata.js and the files.js selection modals, and a cancelled modal
+ * reports to nobody, so the requests themselves are the one reliable signal.
+ */
+const issueMetadataReload = {
+    wanted: false,
+    delay: 0,
+    inFlight: 0,
+    timer: null,
+    installed: false,
+
+    install: function () {
+        if (this.installed) return;
+        this.installed = true;
+        const self = this;
+        const inner = window.fetch;
+        window.fetch = function (input, init) {
+            const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            const promise = inner.apply(this, arguments);
+            if (method === 'GET') return promise;
+            self.inFlight += 1;
+            const done = function () {
+                self.inFlight -= 1;
+                self.check();
+            };
+            promise.then(done, done);
+            return promise;
+        };
+        document.addEventListener('hidden.bs.modal', function () { self.check(); });
+    },
+
+    busy: function () {
+        return this.inFlight > 0 || !!document.querySelector('.modal.show');
+    },
+
+    /** Ask for a reload `delay` ms after the page next goes idle. */
+    request: function (delay) {
+        this.wanted = true;
+        this.delay = Math.max(this.delay, delay);
+        this.check();
+    },
+
+    check: function () {
+        if (!this.wanted || this.timer || this.busy()) return;
+        const self = this;
+        this.timer = setTimeout(function () {
+            self.timer = null;
+            if (self.busy()) return;   // its settle / hidden.bs.modal re-checks
+            window.location.reload();
+        }, this.delay);
+    }
+};
+
+/**
+ * Fetch metadata for an issue file from the configured providers (the same
+ * cascade as the File Manager's cloud button), then reload so the row picks
+ * up the refreshed ComicInfo and any rename.
+ * @param {string} filePath - Full path to the file
+ */
+function fetchIssueMetadata(filePath) {
+    const fileName = filePath.split('/').pop();
+    // ComicInfo is read and written only inside zip archives.
+    if (!/\.(cbz|zip)$/i.test(fileName)) {
+        CLU.toast('Fetch Metadata works only on CBZ files. Convert this file first.', 'warning');
+        return;
+    }
+    issueMetadataReload.install();
+    window._cluMetadata = {
+        getLibraryId: function () { return null; },
+        onMetadataFound: function (fp, data) {
+            // window._cluMetadata is one global, read when a response lands:
+            // a fetch started on another issue meanwhile has replaced it. Take
+            // the name from the path this response is for, never a closure.
+            const name = fp.split('/').pop();
+            // The rename is client-driven; wait for it (success or failure)
+            // so the reload sees the new path and the ComicInfo just written.
+            // A failed rename reloads late, so its error toast can be read.
+            const settled = function (ok) {
+                issueMetadataReload.request(ok ? 1500 : ISSUE_RENAME_FAILED_RELOAD_MS);
+            };
+            const renaming = CLU.maybeRenameAfterMetadata(fp, name, data, null, settled);
+            if (!renaming) issueMetadataReload.request(1500);
+        },
+        onBatchComplete: function () {}
+    };
+    CLU.searchMetadata(filePath, fileName);
 }
 
 /**

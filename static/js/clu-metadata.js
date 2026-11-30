@@ -1742,8 +1742,18 @@
    * @param {string}   oldName    Current filename (for messaging)
    * @param {string}   newName    New filename
    * @param {function} onRenamed  Called (oldPath, newPath, newName) on success
+   * @param {function} [onSettled] Called (ok) once the rename finished, either way
    */
-  CLU.renameAfterMetadata = function (filePath, oldName, newName, onRenamed) {
+  CLU.renameAfterMetadata = function (filePath, oldName, newName, onRenamed, onSettled) {
+    // Exactly once. The callbacks run in their own step below, after the
+    // catch: a throw from onRenamed must not be reported as a failed rename
+    // (the file is already renamed on disk), nor settle a second time.
+    var done = false;
+    var settled = function (ok) {
+      if (done) return;
+      done = true;
+      if (typeof onSettled === 'function') onSettled(ok);
+    };
     var directory = filePath.substring(0, filePath.lastIndexOf('/'));
     var newPath = directory + '/' + newName;
 
@@ -1763,16 +1773,24 @@
       .then(function (data) {
         if (data.success) {
           CLU.showToast('File Renamed', 'Successfully renamed to: ' + newName, 'success');
-          if (typeof onRenamed === 'function') {
-            onRenamed(filePath, newPath, newName);
-          }
-        } else {
-          CLU.showToast('Rename Failed', data.error || 'Failed to rename file', 'error');
+          return true;
         }
+        CLU.showToast('Rename Failed', data.error || 'Failed to rename file', 'error');
+        return false;
       })
       .catch(function (error) {
         console.error('Rename error:', error);
         CLU.showToast('Rename Error', error.message, 'error');
+        return false;
+      })
+      .then(function (ok) {
+        try {
+          if (ok && typeof onRenamed === 'function') {
+            onRenamed(filePath, newPath, newName);
+          }
+        } finally {
+          settled(ok);
+        }
       });
   };
 
@@ -1783,18 +1801,21 @@
    * @param {string}   fileName   Original filename
    * @param {Object}   data       /api/search-metadata success payload
    * @param {function} onRenamed  Called (oldPath, newPath, newName) on success
+   * @param {function} [onSettled] Called (ok) once a started rename finished, either way
+   * @returns {boolean} true when a rename was started (onSettled will fire)
    */
-  CLU.maybeRenameAfterMetadata = function (filePath, fileName, data, onRenamed) {
+  CLU.maybeRenameAfterMetadata = function (filePath, fileName, data, onRenamed, onSettled) {
     if (!data || !data.metadata || !data.rename_config || !data.rename_config.enabled) {
-      return;
+      return false;
     }
     // If the file was auto-moved, rename the file at its new location.
     var actualPath = (data.moved && data.new_file_path) ? data.new_file_path : filePath;
     var newName = CLU.buildRenamedName(data.metadata, data.rename_config, fileName);
-    if (!newName) return;
+    if (!newName) return false;
     // Match the Files-page gate: only rename automatically when auto_rename is set.
-    if (!data.rename_config.auto_rename) return;
-    CLU.renameAfterMetadata(actualPath, fileName, newName, onRenamed);
+    if (!data.rename_config.auto_rename) return false;
+    CLU.renameAfterMetadata(actualPath, fileName, newName, onRenamed, onSettled);
+    return true;
   };
 
 })();
