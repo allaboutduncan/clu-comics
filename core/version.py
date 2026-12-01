@@ -2,7 +2,7 @@
 Version information for Comic Library Utilities (CLU)
 """
 
-__version__ = "7.4"
+__version__ = "7.5"
 
 # How CLU identifies itself to metadata providers that ask clients not to
 # pretend to be a browser (Metron, MangaDex, MangaUpdates, Bedetheque,
