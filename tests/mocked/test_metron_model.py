@@ -901,6 +901,29 @@ class TestMapToComicinfo:
         assert result["LanguageISO"] == "en"
         assert result["MetronId"] == 500
 
+    @pytest.mark.parametrize(
+        ("series_type", "collection_title", "story_titles", "expected"),
+        [
+            ("Trade Paperback", "New Horizons", ["An Arrival"], "New Horizons"),
+            ("Single Issue", "New Horizons", ["An Arrival"], "An Arrival"),
+            ("Trade Paperback", "", ["An Arrival"], "An Arrival"),
+            ("Single Issue", "New Horizons", [], "New Horizons"),
+        ],
+    )
+    def test_collection_titles_follow_series_type(
+        self, series_type, collection_title, story_titles, expected,
+    ):
+        from models.metron import map_to_comicinfo
+
+        issue = {
+            "id": 1,
+            "number": "1",
+            "series": {"series_type": {"id": 1, "name": series_type}},
+            "collection_title": collection_title,
+            "story_titles": story_titles,
+        }
+        assert map_to_comicinfo(issue)["Title"] == expected
+
     def test_minimal_data(self):
         from models.metron import map_to_comicinfo
 

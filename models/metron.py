@@ -1264,13 +1264,17 @@ def map_to_comicinfo(issue_data) -> Dict[str, Any]:
     else:
         title = None
 
-    # Fall back to collection_title/title if story_titles is empty
-    if not title:
-        title = (
-            _get_attr(issue_data, "collection_title", None)
-            or _get_attr(issue_data, "title", None)
-            or None
-        )
+    collection_title = (
+        _get_attr(issue_data, "collection_title", None)
+        or _get_attr(issue_data, "title", None)
+    )
+    series_type = _get_attr(_get_attr(series, "series_type", None), "name", "")
+    # The first story is not the title of the collected volume. Keep the
+    # original story-first precedence for ordinary or unspecified series.
+    if series_type == "Trade Paperback" and collection_title:
+        title = collection_title
+    else:
+        title = title or collection_title or None
 
     # Rating
     rating = _get_attr(issue_data, "rating", {})
