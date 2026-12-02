@@ -659,6 +659,68 @@ class TestCollectionStatusFormatWordFixPurge:
         assert self._counts(db_connection) == (1, 1)
 
 
+class TestCollectionStatusTitlePartNumberPurge:
+    """Sixth one-time purge: the pattern tier gave a file to the issue its
+    title's "Part N" named, so the real issue was cached as missing."""
+
+    MARKER = "collection_status_title_part_number_purge"
+
+    def _seed(self, conn):
+        from tests.factories.db_factories import create_series, create_issue
+
+        series_id = create_series(name="Batman", mapped_path="/data/Batman")
+        issue_id = create_issue(series_id=series_id, number="58")
+        self._insert(conn, series_id, issue_id)
+        conn.execute("DELETE FROM user_preferences WHERE key = ?", (self.MARKER,))
+        conn.commit()
+        return series_id, issue_id
+
+    @staticmethod
+    def _insert(conn, series_id, issue_id):
+        conn.execute(
+            "INSERT INTO collection_status "
+            "(series_id, issue_id, issue_number, found, file_path, matched_via) "
+            "VALUES (?, ?, '58', 0, NULL, NULL)",
+            (series_id, issue_id),
+        )
+        conn.execute(
+            "INSERT INTO wanted_issues (series_id, issue_id, issue_number) "
+            "VALUES (?, ?, '58')",
+            (series_id, issue_id),
+        )
+
+    def _counts(self, conn):
+        cs = conn.execute("SELECT COUNT(*) FROM collection_status").fetchone()[0]
+        wi = conn.execute("SELECT COUNT(*) FROM wanted_issues").fetchone()[0]
+        return cs, wi
+
+    def test_purges_stale_rows_and_sets_marker(self, db_connection, db_path):
+        self._seed(db_connection)
+
+        with patch("core.database.get_db_path", return_value=db_path):
+            from core.database import init_db
+            assert init_db() is True
+
+        assert self._counts(db_connection) == (0, 0)
+        assert db_connection.execute(
+            "SELECT value FROM user_preferences WHERE key=?", (self.MARKER,)
+        ).fetchone() is not None
+
+    def test_does_not_repurge_once_marked(self, db_connection, db_path):
+        series_id, issue_id = self._seed(db_connection)
+
+        with patch("core.database.get_db_path", return_value=db_path):
+            from core.database import init_db
+            init_db()
+
+            self._insert(db_connection, series_id, issue_id)
+            db_connection.commit()
+
+            init_db()
+
+        assert self._counts(db_connection) == (1, 1)
+
+
 class TestCollectionStatusFormatAfterYearPurge:
     """Fourth one-time purge, for #857.
 
