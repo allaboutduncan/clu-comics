@@ -1110,7 +1110,11 @@
       return;
     }
 
-    if (data.parsed_filename) {
+    if (data.damaged) {
+      // A match was found but the archive could not be rewritten. Calling
+      // that "No Metadata" sent users looking for a provider problem.
+      CLU.showToast('Damaged File', data.error, 'error');
+    } else if (data.parsed_filename) {
       _showRefineSearchModal(data, filePath, fileName);
     } else {
       CLU.showToast('No Metadata', data.error || 'No metadata found from any provider', 'warning');

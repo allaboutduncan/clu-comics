@@ -391,6 +391,18 @@ this, re-tagging a GCD-sourced file with ComicVine wipes its `Genre`.
 > would carry tags forward from the very metadata being undone, leaving the file
 > in neither the old nor the new state.
 
+> **A page that will not decompress stops the write** (`DamagedArchiveError`).
+> A bad CRC is copied unverified and the write goes on, but a `zlib.error` or
+> `EOFError` has no bytes to copy, and rebuilding without the page would drop
+> it silently. Nothing has been written at that point, so the file is left
+> byte-identical, a `metadata-write` row goes on Library Health, and the
+> message is written for the user because every caller reports `str(e)`. It
+> used to escape raw: `/api/search-metadata` showed "Error -3 while
+> decompressing data: invalid stored block lengths" under a "No Metadata"
+> toast. That route now answers 422 with `damaged: true` and no
+> `parsed_filename` (which would open the refine modal over a search that
+> worked). A clean write clears the path's `metadata-write` row.
+
 Credit roles from ComicVine arrive as ONE comma-joined string per creator
 ("penciler, inker"). `models/comicvine.parse_creator_roles` splits it and
 buckets each token independently, so one person can hold several credits; the
