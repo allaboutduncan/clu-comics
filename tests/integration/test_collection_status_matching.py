@@ -828,3 +828,70 @@ class TestRangeFiles:
         status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
 
         assert _found(status) == ["1", "4", "6"]
+
+
+TITLE_PATTERN = "{series_name} #{issue_number} - {issue_title} ({year})"
+
+REPORTED = [
+    ("Absolute Batman",
+     "Absolute Batman #22 - The Straw Man, Part 4 - The Crooked House (2026).cbz", "22", "4"),
+    ("Flash - The Fastest Man Alive",
+     "Flash - The Fastest Man Alive #10 - Full Throttle, Part 2 - Cold Case (2007).cbz", "10", "2"),
+    ("The Flash",
+     "The Flash #14 - Gorilla Warfare, Part 2 - Last Ape Standing (2013).cbz", "14", "2"),
+    ("Flash",
+     "Flash #135 - Three of a Kind, Part 3 - Death at The Top of The World (1998).cbz", "135", "3"),
+    ("Young Justice",
+     "Young Justice #13 - Heck's Angels, Part 3 - Dis, Dat and De Other (1999).cbz", "13", "3"),
+]
+
+
+class TestPartNumberInTitleIsNotTheIssue:
+    """Follow-up to #874, from reported filenames. With a rename pattern that
+    puts a title after the number, the pattern tier's wildcard gap ran over
+    the file's own number, so "#22 - The Straw Man, Part 4 - The Crooked
+    House" fitted #4. #4 claimed the file and #22 read as missing."""
+
+    @pytest.mark.parametrize("name,filename,number,part", REPORTED)
+    def test_file_is_its_own_issue(self, db_connection, tmp_path, name, filename, number, part):
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup(
+            tmp_path, [filename], [part, number], pattern=TITLE_PATTERN, name=name
+        )
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert status[number]["found"] is True
+        assert status[number]["file_path"].endswith(filename)
+        assert status[part]["found"] is False
+
+    def test_both_issues_owned_keep_their_own_files(self, db_connection, tmp_path):
+        from helpers.collection import match_issues_to_collection
+
+        four = "Absolute Batman #4 - The Zoo, Part 4 - Finale (2025).cbz"
+        twenty_two = REPORTED[0][1]
+        series_id, path = _setup(
+            tmp_path, [twenty_two, four], ["4", "22"],
+            pattern=TITLE_PATTERN, name="Absolute Batman",
+        )
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert status["4"]["file_path"].endswith(four)
+        assert status["22"]["file_path"].endswith(twenty_two)
+
+    def test_title_pattern_still_matches_a_plain_name(self, db_connection, tmp_path):
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup(
+            tmp_path, ["Absolute Batman #22 - The Crooked House (2026).cbz"], ["22"],
+            pattern=TITLE_PATTERN, name="Absolute Batman",
+        )
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert status["22"]["found"] is True

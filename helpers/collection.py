@@ -1516,16 +1516,35 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
     # by the filename before #6 ever asked for it by ComicInfo (#792).
     matched = {}  # index into ``wanted`` -> (file_path, matched_via)
 
+    # The number each file names in the issue position, read once. 4c compares
+    # against it, and 4a uses it to refuse a hit its wildcard gap reached past.
+    named = {
+        file_path: fallback_issue_numbers(metadata['filename'], series_name, collected)
+        for file_path, metadata in file_metadata.items()
+    }
+
     # 4a: Try CUSTOM_RENAME_PATTERN matching first (most reliable for user's files)
     if custom_pattern and series_name:
         for idx, (issue_num, _issue_id) in enumerate(wanted):
             pattern_regex = generate_filename_pattern(custom_pattern, series_name, issue_num)
             if not pattern_regex:
                 continue
+            check_num = issue_match_key(issue_num).lower()
             for file_path, metadata in file_metadata.items():
                 if file_path in claimed:
                     continue
                 hit = pattern_regex.search(metadata['filename'])
+                # The gap between series and number is a wildcard, so with a
+                # pattern that puts a title after the number, "X #22 - The
+                # Straw Man, Part 4 - The Crooked House (2026)" also fits #4:
+                # the gap runs over "#22 - The Straw Man, Part". #4 then
+                # claimed the file and #22 read as missing, tags or not. A
+                # file that names a different issue in the issue position is
+                # that issue. Only positive disagreement counts: a name no
+                # number is read from, or a range, is left to the pattern.
+                numbers, is_range = named[file_path]
+                if hit and numbers and not is_range and check_num not in numbers:
+                    continue
                 # The gap between series and number is a wildcard here, so
                 # "X 012 of 6 (2001)" also fits #6. A number that follows
                 # "of" is a count, never the issue.
@@ -1562,10 +1581,6 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
     # owned read as owned and were never looked for (#792), while "Series V02 -
     # Title" was never volume 2 and was downloaded again (#795).
     if len(matched) < len(wanted):
-        named = {
-            file_path: fallback_issue_numbers(metadata['filename'], series_name, collected)
-            for file_path, metadata in file_metadata.items()
-        }
         for idx, (issue_num, _issue_id) in enumerate(wanted):
             if idx in matched:
                 continue

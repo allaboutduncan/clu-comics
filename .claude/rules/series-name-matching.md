@@ -105,6 +105,16 @@ Things that look arbitrary and are not:
 - **4a's gap is a wildcard, so it refuses a number that follows "of"**
   (`X 012 of 6` is not #6). That check is in the scan, not in
   `generate_filename_pattern`, which the filing matcher shares.
+- **4a also refuses a file that names a different issue in the issue
+  position.** With a pattern that puts a title after the number
+  (`{series_name} #{issue_number} - {issue_title} ({year})`) the wildcard gap
+  ran over the file's own number: `Absolute Batman #22 - The Straw Man, Part 4
+  - The Crooked House (2026)` fitted #4, #4 claimed it, and #22 read as
+  missing whatever its tags said (4b skips a claimed file). 4a now asks the
+  same reading 4c uses (`fallback_issue_numbers`) and skips on positive
+  disagreement only: a name no number is read from, or a range, is still the
+  pattern's. Scan only; the filing matcher's strict gap cannot cross letters.
+  Shipped a purge (`collection_status_title_part_number_purge`).
 - **#792 shipped a purge** (`collection_status_issue_position_purge`): it
   removes matches.
 - **The word gap is derived from `_SEPARATOR_BODY`, never listed by hand.**
