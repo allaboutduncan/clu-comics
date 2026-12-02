@@ -319,6 +319,13 @@ cap: there is no shared call site. Tests:
 - **A `:` subtitle is an arc, like a dash** (`_classify_remaining`). "Empyre –
   Captain America #1 – 3" was already -100 and "Empyre: Avengers #1 – 3" was a
   fallback. A series whose own name holds the colon matches whole first.
+- **A title that names an issue is that issue** (`_named_issue`: an explicit
+  `#N`, else a bare number opening the text after the series name). The
+  standalone-number tier of `_score_issue` searches the whole title, so
+  "Filthy Lambs 001 (2026) (2 covers)" was downloaded as #2, and the mismatch
+  penalty never ran because the issue already counted as matched. The
+  standalone tier is now skipped when the named issue is another number; a
+  range is exempt. Tests: `TestNumberAfterTheIssueIsNotTheIssue`.
 - **Fan-made, unofficial and bootleg editions are -100** (`_UNOFFICIAL_MARKER`),
   read from the text after the series name.
 - Not covered: a limit on pack size.

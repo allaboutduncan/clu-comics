@@ -2547,6 +2547,34 @@ def _is_unnumbered_oneshot(
         for w in re.findall(r'[a-z0-9]+', title_lower))
 
 
+def _named_issue(title_lower: str, remaining: str, is_dot_issue: bool) -> str | None:
+    """The issue a title names in the issue position, or None when it names none.
+
+    An explicit "#N" / "issue N" anywhere, else a bare number that opens the
+    text after the series name: Usenet and DC++ titles rarely use '#', and a
+    bare wrong issue in that slot must still be caught.
+    """
+    # Capture an alphanumeric suffix too (".MU"/".NOW") so a correct suffix
+    # issue isn't falsely flagged as a mismatch against a numeric-only regex.
+    explicit = re.search(r'(?:#|issue\s)0*(\d+(?:\.\w+)?)\b', title_lower, re.IGNORECASE)
+    if explicit:
+        return explicit.group(1).lstrip('0') or '0'
+    if is_dot_issue or not remaining:
+        return None
+    rem = remaining.lstrip()
+    if rem[:1] in ('-', '–', '—', ':', '(', '['):
+        return None
+    bare = re.match(r'^0*(\d+(?:\.\w+)?)\b', rem)
+    if not bare:
+        return None
+    token = bare.group(1)
+    int_part = token.split('.')[0]
+    # A 4-digit calendar year (e.g. "2025 Annual") is not an issue.
+    if len(int_part) == 4 and 1900 <= int(int_part) <= 2099:
+        return None
+    return token.lstrip('0') or '0'
+
+
 def _score_issue(
     score: int,
     title_lower: str,
@@ -2586,7 +2614,13 @@ def _score_issue(
                     score += 30
                     issue_matched = True
                     break
-            if not issue_matched:
+            # A title that names another issue in the issue position is that
+            # issue. The standalone search below reads the whole title, so for
+            # wanted #2 it took the count out of "Filthy Lambs 001 (2026)
+            # (2 covers)" and the mismatch check after it never ran.
+            named = _named_issue(title_lower, remaining, is_dot_issue)
+            if not issue_matched and (
+                    named is None or named == issue_num or range_contains_target):
                 standalone = re.search(rf'\b0*{re.escape(issue_num)}\b', title_lower)
                 if standalone:
                     prefix = result_title[max(0, standalone.start() - 10):standalone.start()].lower()
@@ -2601,25 +2635,7 @@ def _score_issue(
 
     # Confirmed issue mismatch
     if not issue_matched and series_match and not range_contains_target:
-        found_num = None
-        # Capture an alphanumeric suffix too (".MU"/".NOW") so a correct suffix
-        # issue isn't falsely flagged as a mismatch against a numeric-only regex.
-        explicit = re.search(rf'(?:#|issue\s)0*(\d+(?:\.\w+)?)\b', title_lower, re.IGNORECASE)
-        if explicit:
-            found_num = explicit.group(1).lstrip('0') or '0'
-        elif not is_dot_issue and remaining:
-            # Usenet titles rarely use '#'; a bare wrong issue in the issue slot
-            # (leading numeric token after the series name) must still be caught.
-            rem = remaining.lstrip()
-            if rem[:1] not in ('-', '–', '—', ':', '(', '['):
-                bare = re.match(r'^0*(\d+(?:\.\w+)?)\b', rem)
-                if bare:
-                    token = bare.group(1)
-                    int_part = token.split('.')[0]
-                    # A 4-digit calendar year (e.g. "2025 Annual") is not an issue.
-                    is_year = len(int_part) == 4 and 1900 <= int(int_part) <= 2099
-                    if not is_year:
-                        found_num = token.lstrip('0') or '0'
+        found_num = _named_issue(title_lower, remaining, is_dot_issue)
         if found_num is not None and found_num != issue_num:
             score -= 40
 

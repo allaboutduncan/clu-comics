@@ -382,3 +382,40 @@ class TestCollectedSeries:
 
         res = usenet.search_usenet_for_issue("Saga", "2", issue_year=2013)
         assert res["chosen"][0].nzb_url == "https://x/single.nzb"
+
+
+class TestNumberAfterTheIssueIsNotTheIssue:
+    """A count in a release tag is not the issue number.
+
+    "Filthy Lambs 001 (2026) (2 covers)" was downloaded as Filthy Lambs #2: no
+    "#2" in the title, so the scorer took the first standalone 2 it found.
+    The title already names its issue, in the issue position.
+    """
+
+    @pytest.mark.parametrize("title", [
+        "Filthy Lambs 001 (2026) (2 covers) (digital) (Son of Ultron-Empire)",
+        "Filthy Lambs 001 (2026) (2 covers)",
+        "Filthy Lambs #1 (2026) (2 covers)",
+        "Filthy Lambs 001 (2026) 2 covers",
+    ])
+    def test_cover_count_is_not_the_wanted_issue(self, title):
+        score, _, _, matched = score_getcomics_result(
+            title, "Filthy Lambs", "2", 2026, return_issue_matched=True)
+        assert not matched
+        assert score < ACCEPT_THRESHOLD
+        assert _decide(title, "Filthy Lambs", "2", 2026) == "REJECT"
+
+    @pytest.mark.parametrize("title,issue", [
+        ("Filthy Lambs 001 (2026) (2 covers) (digital) (Son of Ultron-Empire)", "1"),
+        ("Filthy Lambs #1 (2026) (2 covers)", "1"),
+        ("Filthy Lambs 002 (2026) (2 covers)", "2"),
+        ("Filthy Lambs 002 (2026)", "2"),
+    ])
+    def test_the_named_issue_is_still_accepted(self, title, issue):
+        score, _, _, matched = score_getcomics_result(
+            title, "Filthy Lambs", issue, 2026, return_issue_matched=True)
+        assert matched
+        assert _decide(title, "Filthy Lambs", issue, 2026) == "ACCEPT"
+
+    def test_range_is_unaffected(self):
+        assert _decide("Filthy Lambs #1 - 6 (2026)", "Filthy Lambs", "2", 2026) == "FALLBACK"
