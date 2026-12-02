@@ -16,6 +16,7 @@ import json
 import time
 import shutil
 import zipfile
+import zlib
 import threading
 import traceback
 import sqlite3
@@ -228,6 +229,12 @@ def series_issue_year_from_filename(filename):
     return series, issue, int(year_match.group(1)) if year_match else None
 
 
+class DamagedArchiveError(Exception):
+    """A page in the archive will not decompress, so ComicInfo.xml was not
+    written. The message is written for the user: every caller of
+    add_comicinfo_to_cbz reports ``str(e)``."""
+
+
 def add_comicinfo_to_cbz(file_path, comicinfo_xml_bytes, merge_existing=True):
     """
     Writes ComicInfo.xml at the ROOT of the CBZ.
@@ -258,7 +265,7 @@ def add_comicinfo_to_cbz(file_path, comicinfo_xml_bytes, merge_existing=True):
     # data volume, so extract in place next to the source file).
     temp_extract_dir = os.path.join(file_dir, f".tmp_extract_{base_name}_{os.getpid()}")
 
-    from helpers import open_zip_for_write
+    from helpers import describe_archive_error, open_zip_for_write
 
     try:
         # Step 1: Extract all files to temporary directory
@@ -282,6 +289,38 @@ def add_comicinfo_to_cbz(file_path, comicinfo_xml_bytes, merge_existing=True):
                     continue
                 try:
                     src.extract(filename, temp_extract_dir)
+                except (zlib.error, EOFError) as stream_error:
+                    # The compressed stream itself is broken. Unlike a bad CRC
+                    # below, there are no bytes to copy, and writing the
+                    # archive without the page would drop it silently. Nothing
+                    # has been written yet, so the file is left as it was.
+                    # This used to escape as a bare "Error -3 while
+                    # decompressing data", shown under a "No Metadata" toast,
+                    # with nothing on Library Health.
+                    app_logger.error(
+                        f"Cannot write ComicInfo.xml to {file_path}: {filename} "
+                        f"will not decompress ({describe_archive_error(stream_error)})"
+                    )
+                    # record_problem refuses a staging path, so only promise
+                    # the Library Health row when it was written.
+                    listed = False
+                    try:
+                        from core.problem_files import (
+                            SOURCE_METADATA_WRITE,
+                            record_problem,
+                        )
+
+                        listed = record_problem(
+                            file_path, SOURCE_METADATA_WRITE, exc=stream_error
+                        ) is True
+                    except Exception:
+                        pass
+                    raise DamagedArchiveError(
+                        f"This file is damaged: {os.path.basename(filename)} cannot "
+                        "be read, so metadata was not written and the file is "
+                        "unchanged. Replace the file"
+                        + (" (it is listed on Library Health)." if listed else ".")
+                    ) from stream_error
                 except zipfile.BadZipFile as crc_error:
                     # Handle corrupted files with bad CRC
                     app_logger.warning(f"Corrupted file in archive (bad CRC): {filename} - attempting raw copy")
@@ -360,6 +399,17 @@ def add_comicinfo_to_cbz(file_path, comicinfo_xml_bytes, merge_existing=True):
             # Write all files
             for file_path_full, arcname in all_files:
                 dst.write(file_path_full, arcname)
+
+        if not corrupted_files:
+            # Every entry was read and rewritten cleanly, so an earlier
+            # metadata-write row for this path (a damaged file the user has
+            # since replaced) no longer describes it.
+            try:
+                from core.problem_files import SOURCE_METADATA_WRITE, clear_problem
+
+                clear_problem(file_path, SOURCE_METADATA_WRITE)
+            except Exception:
+                pass
 
     except zipfile.BadZipFile as e:
         # Handle the case where a .cbz file is actually a RAR file
@@ -5743,6 +5793,11 @@ def search_metadata():
             "error": "No metadata found from any provider",
             "parsed_filename": parsed_filename
         }), 404
+
+    except DamagedArchiveError as e:
+        # A match was found; the file could not take it. No parsed_filename,
+        # which would open the refine-search modal over a search that worked.
+        return jsonify({"success": False, "damaged": True, "error": str(e)}), 422
 
     except Exception as e:
         if metron.is_connection_error(e):

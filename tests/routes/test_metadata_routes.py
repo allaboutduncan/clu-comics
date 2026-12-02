@@ -144,6 +144,168 @@ class TestAddComicInfoToCbz:
             assert zf.read("ComicInfo.xml") == xml
 
 
+def _make_cbz_with_broken_stream(path, with_comicinfo=False):
+    """A CBZ whose second page has a damaged deflate stream.
+
+    The entry's first bytes are overwritten with a stored-block header whose
+    length and its complement disagree, which is exactly what zlib reports as
+    "invalid stored block lengths". That is ``zlib.error``, not the
+    ``BadZipFile`` a wrong CRC raises: the bytes are not there to salvage.
+    """
+    payload = bytes(range(256)) * 64
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("page_001.png", payload)
+        zf.writestr("page_002.png", payload)
+        if with_comicinfo:
+            zf.writestr("ComicInfo.xml", "<ComicInfo><Series>Old</Series></ComicInfo>")
+        info = zf.getinfo("page_002.png")
+    with open(path, "r+b") as f:
+        f.seek(info.header_offset + 26)
+        name_len = int.from_bytes(f.read(2), "little")
+        extra_len = int.from_bytes(f.read(2), "little")
+        f.seek(info.header_offset + 30 + name_len + extra_len)
+        f.write(bytes([1, 0, 0, 0, 0]))
+
+
+class TestAddComicInfoToDamagedCbz:
+    """A page that will not decompress used to escape as a bare ``zlib.error``.
+    The single-file search showed it as a "No Metadata" toast reading "Error -3
+    while decompressing data: invalid stored block lengths", and Library Health
+    never heard about the file."""
+
+    def _write(self, cbz_path, cache_dir):
+        from routes.metadata import add_comicinfo_to_cbz
+
+        with patch("core.config.get_cache_dir", return_value=str(cache_dir)), \
+             patch("helpers.match_parent_permissions"), \
+             patch("core.problem_files.record_problem") as record:
+            try:
+                add_comicinfo_to_cbz(cbz_path, b"<ComicInfo><Series>New</Series></ComicInfo>")
+            except Exception as e:  # noqa: BLE001 - the test inspects it
+                return e, record
+        return None, record
+
+    def test_fixture_really_raises_zlib_error(self, tmp_path):
+        import zlib
+
+        cbz_path = str(tmp_path / "Batman 001.cbz")
+        _make_cbz_with_broken_stream(cbz_path)
+        with zipfile.ZipFile(cbz_path) as zf, pytest.raises(zlib.error) as raised:
+            zf.read("page_002.png")
+        assert "invalid stored block lengths" in str(raised.value)
+
+    def test_raises_a_damaged_archive_error_naming_the_page(self, tmp_path):
+        from routes.metadata import DamagedArchiveError
+
+        cbz_path = str(tmp_path / "Batman 001.cbz")
+        _make_cbz_with_broken_stream(cbz_path)
+
+        error, _ = self._write(cbz_path, tmp_path / "cache")
+
+        assert isinstance(error, DamagedArchiveError)
+        assert "page_002.png" in str(error)
+        assert "damaged" in str(error).lower()
+        assert "not written" in str(error).lower()
+
+    def test_file_is_left_byte_identical(self, tmp_path):
+        cbz_path = str(tmp_path / "Batman 001.cbz")
+        _make_cbz_with_broken_stream(cbz_path, with_comicinfo=True)
+        with open(cbz_path, "rb") as f:
+            before = f.read()
+
+        self._write(cbz_path, tmp_path / "cache")
+
+        with open(cbz_path, "rb") as f:
+            assert f.read() == before
+        leftovers = [n for n in os.listdir(tmp_path) if n.startswith(".tmp")]
+        assert leftovers == []
+
+    def test_records_the_file_on_library_health(self, tmp_path):
+        import zlib
+        from core.problem_files import SOURCE_METADATA_WRITE
+
+        cbz_path = str(tmp_path / "Batman 001.cbz")
+        _make_cbz_with_broken_stream(cbz_path)
+
+        _, record = self._write(cbz_path, tmp_path / "cache")
+
+        record.assert_called_once()
+        assert record.call_args.args[:2] == (cbz_path, SOURCE_METADATA_WRITE)
+        # The zlib error itself, so classify() gives the "replace the file"
+        # advice it already has for a damaged stream.
+        assert isinstance(record.call_args.kwargs["exc"], zlib.error)
+
+    def test_clean_write_clears_an_earlier_metadata_write_row(self, tmp_path):
+        """The replaced file tags cleanly, which is the evidence the row was
+        waiting for."""
+        from routes.metadata import add_comicinfo_to_cbz
+        from core.problem_files import SOURCE_METADATA_WRITE
+
+        cbz_path = str(tmp_path / "Batman 001.cbz")
+        _make_cbz(cbz_path, with_comicinfo=False)
+
+        with patch("core.config.get_cache_dir", return_value=str(tmp_path / "cache")), \
+             patch("helpers.match_parent_permissions"), \
+             patch("core.problem_files.clear_problem") as clear:
+            add_comicinfo_to_cbz(cbz_path, b"<ComicInfo/>")
+
+        clear.assert_called_once_with(cbz_path, SOURCE_METADATA_WRITE)
+
+
+class TestSearchMetadataDamagedFile:
+    """/api/search-metadata found a match and could not write it."""
+
+    def _post(self, app, client, write_error):
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("models.metron.is_metron_configured", return_value=False))
+            stack.enter_context(patch("models.gcd.check_database_status",
+                                      return_value={"gcd_available": False}))
+            stack.enter_context(patch("models.inducks.check_database_status",
+                                      return_value={"inducks_available": False}))
+            stack.enter_context(patch("models.comicvine_sqlite.check_database_status",
+                                      return_value={"cv_sqlite_available": False}))
+            stack.enter_context(patch("models.comicvine.find_cvinfo_in_folder", return_value=None))
+            stack.enter_context(patch("core.database.get_library_providers", return_value=[]))
+            stack.enter_context(patch("core.database.get_provider_credentials",
+                                      return_value={"username": "u", "password": "p"}))
+            stack.enter_context(patch("core.database.update_file_index_from_comicinfo"))
+            stack.enter_context(patch("routes.metadata.add_comicinfo_to_cbz",
+                                      side_effect=write_error))
+            stack.enter_context(patch(
+                "routes.metadata._try_gcd_api_single",
+                return_value=({"Series": "Batman", "Number": "1"}, "http://img", None),
+            ))
+            app.config["COMICVINE_API_KEY"] = ""
+            return client.post('/api/search-metadata', json={
+                'file_path': '/data/Batman 001 (2020).cbz',
+                'file_name': 'Batman 001 (2020).cbz',
+            })
+
+    def test_damaged_file_is_reported_as_damaged_not_as_no_metadata(self, app, client):
+        from routes.metadata import DamagedArchiveError
+
+        resp = self._post(app, client, DamagedArchiveError(
+            "This file is damaged: page_002.png cannot be read. Metadata was not written."
+        ))
+
+        assert resp.status_code == 422
+        body = resp.get_json()
+        assert body["success"] is False
+        assert body["damaged"] is True
+        assert "page_002.png" in body["error"]
+        # No parsed_filename: that key opens the refine-search modal, and
+        # there is nothing to refine -- the match was found.
+        assert "parsed_filename" not in body
+
+    def test_other_write_failures_are_still_a_500(self, app, client):
+        resp = self._post(app, client, OSError("disk full"))
+
+        assert resp.status_code == 500
+        assert "damaged" not in resp.get_json()
+
+
 class TestRemoveComicInfoHelper:
 
     @patch("core.database.set_has_comicinfo")
