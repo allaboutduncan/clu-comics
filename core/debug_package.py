@@ -17,6 +17,7 @@ Contents of the ZIP:
     db_settings.json    -- user_preferences rows + table list (settings only)
     logs/app.log        -- last N lines of app.log
     logs/monitor.log    -- last N lines of monitor.log
+    logs/flaresolverr.log -- output of the bundled FlareSolverr's last start
 """
 import configparser
 import io
@@ -357,7 +358,9 @@ def _readme() -> str:
         "  download_runs.json - what the last automatic download runs searched,\n"
         "                      queued and failed (series names, issue numbers)\n"
         "  logs/app.log      - last {n} lines of the application log\n"
-        "  logs/monitor.log  - last {n} lines of the monitor log\n\n"
+        "  logs/monitor.log  - last {n} lines of the monitor log\n"
+        "  logs/flaresolverr.log - what the built-in FlareSolverr printed the\n"
+        "                      last time it was started (absent if it never was)\n\n"
         "Redaction:\n"
         "  API keys, passwords and tokens are masked (e.g. 'abcd...wxyz').\n"
         "  No reading history, comic file paths or full database is included.\n"
@@ -381,5 +384,10 @@ def build_debug_package() -> bytes:
         # covers lines written before that, or by code that forgot.
         zf.writestr("logs/app.log", redact_url(_tail(APP_LOG)))
         zf.writestr("logs/monitor.log", redact_url(_tail(MONITOR_LOG)))
+        # The solver is a separate program whose output never reaches app.log;
+        # without this a start failure is one line saying only "code 1".
+        solver_log = os.path.join(LOG_DIR, "flaresolverr.log")
+        if os.path.exists(solver_log):
+            zf.writestr("logs/flaresolverr.log", redact_url(_tail(solver_log)))
     buf.seek(0)
     return buf.getvalue()

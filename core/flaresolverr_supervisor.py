@@ -32,9 +32,26 @@ Things that look arbitrary and are not:
   CLU needs to find this port, so it does not have to be the well-known one.
   ``FLARESOLVERR_PORT`` overrides it; setting it to 8191 on purpose is how to
   share a standalone solver in the same namespace.
-- **A start that fails on a taken port says so.** The child's own traceback
-  goes to ``/dev/null``, so without the check the log reads "exited during
-  startup (code 1)" and names neither the port nor the variable that moves it.
+- **A start that fails on a taken port says so.** Without the check the log
+  reads "exited during startup (code 1)" and names neither the port nor the
+  variable that moves it.
+- **The child's output goes to ``flaresolverr.log``, never ``/dev/null``.** It
+  was discarded once, so a support report for a solver that would not start
+  held one line -- "exited during startup (code 1)" -- and the reason (a
+  Chromium that cannot launch on that host, say) existed nowhere. The file is
+  truncated on every start, which bounds it: the solver runs only until idle.
+  A failed start quotes the output's last line, which is the exception line of
+  the solver's traceback, and the debug package ships the file.
+- **Loopback never goes through a proxy.** With ``HTTP_PROXY`` set on the
+  container (common behind a VPN or a corporate proxy) and no ``NO_PROXY``,
+  selenium sent its own ``http://localhost:<port>/session`` call to the proxy
+  instead of to chromedriver. The proxy's error page came back as
+  "Error getting browser User-Agent. Message: server error" and the solver
+  exited 1 before it ever launched a browser. So the child gets the loopback
+  names appended to ``NO_PROXY`` (the proxy itself is kept: Chromium must
+  leave through the same address as CLU's own requests), and CLU's calls to
+  the solver pass ``LOCAL_PROXIES``, since ``requests`` reads the same
+  variables.
 - **A failed start backs off.** Without it every challenged download would pay
   a full browser start that is going to fail again. Announced on the
   transition, per the logging budget in CLAUDE.md.
@@ -54,7 +71,7 @@ import time
 
 import requests
 
-from core.app_logging import app_logger
+from core.app_logging import LOG_DIR, app_logger
 
 INSTALL_DIR = os.environ.get("FLARESOLVERR_HOME", "/opt/flaresolverr")
 PYTHON = os.environ.get("FLARESOLVERR_PYTHON", "/opt/flaresolverr-venv/bin/python")
@@ -89,6 +106,11 @@ def _env_port(environ=None):
 PORT = _env_port()
 BASE_URL = f"http://{HOST}:{PORT}"
 
+# For every ``requests`` call to the solver: a None entry stops requests from
+# filling that scheme in from HTTP_PROXY / HTTPS_PROXY.
+LOCAL_PROXIES = {"http": None, "https": None}
+LOOPBACK_NO_PROXY = ("localhost", "127.0.0.1", "::1")
+
 READY_MESSAGE = "FlareSolverr is ready!"
 START_TIMEOUT_SECONDS = 60.0
 READY_POLL_SECONDS = 1.0
@@ -97,6 +119,10 @@ STOP_GRACE_SECONDS = 5.0
 BACKOFF_START_SECONDS = 60.0
 BACKOFF_MAX_SECONDS = 900.0
 DEFAULT_IDLE_MINUTES = 10
+
+OUTPUT_LOG = os.path.join(LOG_DIR, "flaresolverr.log")
+OUTPUT_TAIL_BYTES = 16384
+OUTPUT_LINE_MAX = 300
 
 _LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flaresolverr_launch.py")
 
@@ -120,7 +146,8 @@ def probe_ready(base_url=BASE_URL, timeout=2.0):
     but there is no reason to keep the wider surface.
     """
     try:
-        data = requests.get(base_url + "/", timeout=timeout).json()
+        data = requests.get(base_url + "/", timeout=timeout,
+                            proxies=LOCAL_PROXIES).json()
         return READY_MESSAGE.lower() in str(data.get("msg", "")).lower()
     except Exception:
         return False
@@ -164,8 +191,22 @@ def _solver_home():
         return _home_dir
 
 
+def _no_proxy_with_loopback(value):
+    """*value* (a NO_PROXY list) with the loopback names added, order kept."""
+    entries = [e.strip() for e in str(value or "").split(",") if e.strip()]
+    if "*" in entries:
+        return ",".join(entries)
+    have = {e.lower() for e in entries}
+    entries.extend(n for n in LOOPBACK_NO_PROXY if n not in have)
+    return ",".join(entries)
+
+
 def _child_env():
     env = dict(os.environ)
+    # Both spellings: urllib reads the lowercase one first, and a tool that
+    # reads only one of them must not see a list without loopback.
+    merged = _no_proxy_with_loopback(env.get("no_proxy") or env.get("NO_PROXY"))
+    env["no_proxy"] = env["NO_PROXY"] = merged
     env.update({
         "HOME": _solver_home(),
         "HOST": HOST,
@@ -180,17 +221,56 @@ def _child_env():
     return env
 
 
+def _open_output():
+    """The solver's output file, truncated; ``DEVNULL`` if it cannot be opened.
+
+    An unwritable log directory must not be what stops the solver starting.
+    """
+    try:
+        return open(OUTPUT_LOG, "wb")
+    except OSError as e:
+        app_logger.debug(f"FlareSolverr: cannot write {OUTPUT_LOG} ({e}); output discarded")
+        return subprocess.DEVNULL
+
+
+def startup_error(path=None):
+    """The last line the solver wrote, or "".
+
+    When it died at startup that is the exception line of its traceback
+    ("Exception: Error getting browser User-Agent. ..."), which is the one line
+    worth putting in the app log. Never raises.
+    """
+    try:
+        with open(path or OUTPUT_LOG, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - OUTPUT_TAIL_BYTES))
+            text = f.read().decode("utf-8", errors="replace")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        from core.log_redact import redact_url
+        return redact_url(lines[-1])[:OUTPUT_LINE_MAX]
+    except Exception:
+        return ""
+
+
 def _spawn():
     """Start the solver through the PDEATHSIG launcher, in its own group."""
-    return subprocess.Popen(
-        [PYTHON, _LAUNCHER, str(os.getpid()), _script()],
-        cwd=os.path.dirname(_script()),
-        env=_child_env(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    out = _open_output()
+    try:
+        return subprocess.Popen(
+            [PYTHON, _LAUNCHER, str(os.getpid()), _script()],
+            cwd=os.path.dirname(_script()),
+            env=_child_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    finally:
+        # The child has its own copy of the descriptor.
+        if out is not subprocess.DEVNULL:
+            out.close()
 
 
 class FlareSolverrSupervisor:
@@ -199,7 +279,7 @@ class FlareSolverrSupervisor:
     def __init__(self, spawn=_spawn, probe=probe_ready, installed=is_installed,
                  clock=time.monotonic, sleep=time.sleep, idle_seconds=_idle_seconds,
                  start_timeout=START_TIMEOUT_SECONDS, threaded=True,
-                 port_busy=port_in_use):
+                 port_busy=port_in_use, output_tail=startup_error):
         self._spawn = spawn
         self._probe = probe
         self._installed = installed
@@ -209,6 +289,7 @@ class FlareSolverrSupervisor:
         self._start_timeout = start_timeout
         self._threaded = threaded
         self._port_busy = port_busy
+        self._output_tail = output_tail
 
         self._cond = threading.Condition()
         self._thread = None
@@ -221,6 +302,7 @@ class FlareSolverrSupervisor:
         self._backoff = BACKOFF_START_SECONDS
         self._failing = False
         self._started_ok = False
+        self._last_failure = ""
 
     # -- public -----------------------------------------------------------
     def base_url(self):
@@ -264,6 +346,11 @@ class FlareSolverrSupervisor:
         """Record use, so the idle reaper leaves a busy solver alone."""
         with self._cond:
             self._last_used = self._clock()
+
+    def last_failure(self):
+        """Why the last start failed, or "" (never tried, or it worked)."""
+        with self._cond:
+            return self._last_failure
 
     def is_running(self):
         with self._cond:
@@ -355,7 +442,8 @@ class FlareSolverrSupervisor:
                 return
             self._sleep(READY_POLL_SECONDS)
         _terminate(proc)
-        self._note_failure(f"not ready after {int(self._start_timeout)}s")
+        self._note_failure(
+            f"not ready after {int(self._start_timeout)}s{self._output_detail()}")
 
     def _exit_reason(self, code):
         """Why the child died at startup, naming the port when that is why.
@@ -373,9 +461,18 @@ class FlareSolverrSupervisor:
                     f"service (one sharing this container's network, for example "
                     f"behind a VPN container). Set the FLARESOLVERR_PORT environment "
                     f"variable to a free port and restart CLU")
-        return f"exited during startup (code {code})"
+        return f"exited during startup (code {code}){self._output_detail()}"
+
+    def _output_detail(self):
+        """": <the solver's last line>", or "" when it wrote nothing."""
+        try:
+            last = self._output_tail()
+        except Exception:
+            last = ""
+        return f": {last}" if last else ""
 
     def _note_failure(self, reason):
+        self._last_failure = reason
         self._retry_after = self._clock() + self._backoff
         if not self._failing:
             app_logger.warning(
@@ -390,6 +487,7 @@ class FlareSolverrSupervisor:
     def _note_success(self, elapsed):
         app_logger.info(f"FlareSolverr started in {elapsed:.1f}s")
         self._failing = False
+        self._last_failure = ""
         self._retry_after = 0.0
         self._backoff = BACKOFF_START_SECONDS
 
@@ -432,6 +530,10 @@ def get_supervisor():
 
 def ensure_running(timeout=None):
     return get_supervisor().ensure_running(timeout)
+
+
+def last_failure():
+    return _supervisor.last_failure() if _supervisor is not None else ""
 
 
 def touch():

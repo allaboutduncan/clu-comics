@@ -100,6 +100,11 @@ class TestSolve:
         assert post.call_args.kwargs["json"]["maxTimeout"] == 45000
         assert post.call_args.kwargs["timeout"] > 45
 
+    def test_the_solver_call_does_not_use_the_environment_proxy(self):
+        post = _post_returning(_ok_payload())
+        fs.solve(MIRROR, base_url="http://x", post=post)
+        assert post.call_args.kwargs["proxies"] == {"http": None, "https": None}
+
 
 class TestApplyClearance:
     def test_cookies_land_on_the_session(self):
@@ -243,6 +248,16 @@ class TestTestSolver:
                 patch("core.flaresolverr_supervisor.ensure_running", return_value=None):
             ok, msg = fs.test_solver()
         assert ok is False and "did not start" in msg
+
+    def test_did_not_start_says_why(self):
+        # "Check the app log" sent the user to a line that said only "code 1".
+        with patch("core.flaresolverr_supervisor.is_installed", return_value=True), \
+                patch("core.flaresolverr_supervisor.ensure_running", return_value=None), \
+                patch("core.flaresolverr_supervisor.last_failure",
+                      return_value="exited during startup (code 1): Exception: no Chrome"):
+            ok, msg = fs.test_solver()
+        assert ok is False
+        assert "Exception: no Chrome" in msg and "flaresolverr.log" in msg
 
     def test_ready_reports_version(self):
         resp = SimpleNamespace(json=lambda: {"msg": "FlareSolverr is ready!", "version": "3.5.2"})
