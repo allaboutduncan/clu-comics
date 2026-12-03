@@ -128,6 +128,19 @@ class TestDebugPackage:
             "logs/monitor.log",
         } <= names
 
+    def test_solver_output_is_included_when_there_is_any(self, db_connection, client,
+                                                         tmp_path, monkeypatch):
+        import core.debug_package as dp
+        monkeypatch.setattr(dp, "LOG_DIR", str(tmp_path))
+        resp = client.get("/api/admin/debug-package")
+        with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+            assert "logs/flaresolverr.log" not in zf.namelist()
+        (tmp_path / "flaresolverr.log").write_text(
+            "Exception: Error getting browser User-Agent.\n")
+        resp = client.get("/api/admin/debug-package")
+        with zipfile.ZipFile(io.BytesIO(resp.data)) as zf:
+            assert b"User-Agent" in zf.read("logs/flaresolverr.log")
+
     def test_root_paths_reports_roots_and_aliases(self, db_connection, client, tmp_path):
         a = tmp_path / "a"
         a.mkdir()

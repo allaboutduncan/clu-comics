@@ -191,6 +191,7 @@ def solve(url, *, base_url=None, post=None):
         if base_url is None:
             return None
     post = post or requests.post
+    from core.flaresolverr_supervisor import LOCAL_PROXIES
     timeout = _timeout_seconds()
     target = _origin(url)
     started = time.monotonic()
@@ -199,6 +200,8 @@ def solve(url, *, base_url=None, post=None):
             f"{base_url}/v1",
             json={"cmd": "request.get", "url": target, "maxTimeout": timeout * 1000},
             timeout=timeout + 15,
+            # The solver is on loopback; HTTP_PROXY must not carry this call.
+            proxies=LOCAL_PROXIES,
         )
         data = resp.json()
     except Exception as e:
@@ -310,9 +313,14 @@ def test_solver():
         return False, "FlareSolverr is not installed in this build (it ships in the Docker image)."
     base_url = flaresolverr_supervisor.ensure_running()
     if base_url is None:
+        reason = flaresolverr_supervisor.last_failure()
+        if reason:
+            return False, (f"FlareSolverr did not start: {reason}. Its full output is "
+                           f"in flaresolverr.log, which the debug package includes.")
         return False, "FlareSolverr did not start. Check the app log for details."
     try:
-        data = requests.get(base_url + "/", timeout=5).json()
+        data = requests.get(base_url + "/", timeout=5,
+                            proxies=flaresolverr_supervisor.LOCAL_PROXIES).json()
     except Exception as e:
         return False, f"FlareSolverr started but did not answer: {e}"
     version = data.get("version") if isinstance(data, dict) else None

@@ -52,7 +52,7 @@ class Harness:
 
     def __init__(self, ready_after=1, exit_code=None, installed=True, threaded=False,
                  idle_seconds=600.0, start_timeout=30.0, spawn_error=None,
-                 port_busy=False):
+                 port_busy=False, output=""):
         self.clock = Clock()
         self.spawned = []
         self.ready = False
@@ -65,6 +65,7 @@ class Harness:
             clock=self.clock, sleep=self.clock.sleep,
             idle_seconds=lambda: idle_seconds, start_timeout=start_timeout,
             threaded=threaded, port_busy=lambda: port_busy,
+            output_tail=lambda: output,
         )
 
     def _spawn(self):
@@ -348,8 +349,9 @@ class TestInstall:
         with patch.object(sup.requests, "get", side_effect=OSError("refused")):
             assert sup.probe_ready() is False
 
-    def test_spawn_uses_the_pdeathsig_launcher_in_its_own_session(self):
-        with patch.object(sup.subprocess, "Popen") as popen:
+    def test_spawn_uses_the_pdeathsig_launcher_in_its_own_session(self, tmp_path):
+        with patch.object(sup, "OUTPUT_LOG", str(tmp_path / "flaresolverr.log")), \
+                patch.object(sup.subprocess, "Popen") as popen:
             sup._spawn()
         argv = popen.call_args.args[0]
         assert argv[0] == sup.PYTHON
@@ -357,6 +359,123 @@ class TestInstall:
         assert argv[2] == str(sup.os.getpid())
         assert popen.call_args.kwargs["start_new_session"] is True
         assert "preexec_fn" not in popen.call_args.kwargs
+
+
+class TestLoopbackBypassesTheProxy:
+    """HTTP_PROXY on the container sent selenium's own call to chromedriver
+    through the proxy: "Error getting browser User-Agent. Message: server
+    error", exit 1, no browser ever launched."""
+
+    def test_child_gets_loopback_in_no_proxy_and_keeps_the_proxy(self):
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://vpn:8888"}, clear=False):
+            os.environ.pop("NO_PROXY", None)
+            os.environ.pop("no_proxy", None)
+            env = sup._child_env()
+        assert env["HTTP_PROXY"] == "http://vpn:8888"
+        for key in ("NO_PROXY", "no_proxy"):
+            assert env[key].split(",") == ["localhost", "127.0.0.1", "::1"]
+
+    def test_an_existing_no_proxy_list_is_extended_not_replaced(self):
+        assert sup._no_proxy_with_loopback("10.0.0.0/8, LOCALHOST") == (
+            "10.0.0.0/8,LOCALHOST,127.0.0.1,::1")
+        assert sup._no_proxy_with_loopback("*") == "*"
+
+    def test_the_readiness_probe_does_not_use_the_environment_proxy(self):
+        with patch.object(sup.requests, "get", side_effect=OSError("x")) as get:
+            sup.probe_ready()
+        assert get.call_args.kwargs["proxies"] == {"http": None, "https": None}
+
+    def test_requests_really_skips_the_proxy_for_those_values(self):
+        s = sup.requests.Session()
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://vpn:8888",
+                                     "http_proxy": "http://vpn:8888"}, clear=False):
+            os.environ.pop("NO_PROXY", None)
+            os.environ.pop("no_proxy", None)
+            merged = s.merge_environment_settings(
+                sup.BASE_URL + "/", dict(sup.LOCAL_PROXIES), None, None, None)
+            control = s.merge_environment_settings(
+                sup.BASE_URL + "/", {}, None, None, None)
+        assert not merged["proxies"].get("http")
+        assert control["proxies"].get("http") == "http://vpn:8888"
+
+
+class TestSolverOutput:
+    """The solver's own output is kept. A support report once held a single
+    line, "exited during startup (code 1)", and the reason existed nowhere."""
+
+    def test_spawn_sends_output_to_the_log_file_not_devnull(self, tmp_path):
+        log = tmp_path / "flaresolverr.log"
+        log.write_text("left over from the last start\n")
+        with patch.object(sup, "OUTPUT_LOG", str(log)), \
+                patch.object(sup.subprocess, "Popen") as popen:
+            sup._spawn()
+        kwargs = popen.call_args.kwargs
+        assert kwargs["stdout"].name == str(log)
+        assert kwargs["stderr"] is sup.subprocess.STDOUT
+        assert kwargs["stdout"].closed          # the parent's copy
+        assert log.read_text() == ""            # truncated per start: bounded
+
+    def test_an_unwritable_log_dir_does_not_stop_the_start(self, tmp_path):
+        with patch.object(sup, "OUTPUT_LOG", str(tmp_path / "missing" / "x.log")), \
+                patch.object(sup.subprocess, "Popen") as popen:
+            sup._spawn()
+        assert popen.call_args.kwargs["stdout"] is sup.subprocess.DEVNULL
+
+    def test_startup_error_is_the_last_line_of_the_traceback(self, tmp_path):
+        log = tmp_path / "flaresolverr.log"
+        log.write_text(
+            "2026-12-02 17:25:59 INFO     Launching web browser...\n"
+            "Traceback (most recent call last):\n"
+            '  File "/opt/flaresolverr/src/flaresolverr.py", line 136, in <module>\n'
+            "Exception: Error getting browser User-Agent. Chrome failed to start\n\n"
+        )
+        assert sup.startup_error(str(log)) == (
+            "Exception: Error getting browser User-Agent. Chrome failed to start")
+
+    def test_startup_error_is_empty_without_output(self, tmp_path):
+        assert sup.startup_error(str(tmp_path / "nope.log")) == ""
+        empty = tmp_path / "empty.log"
+        empty.write_text("")
+        assert sup.startup_error(str(empty)) == ""
+
+    def test_startup_error_is_capped(self, tmp_path):
+        log = tmp_path / "flaresolverr.log"
+        log.write_text("x" * 5000)
+        assert len(sup.startup_error(str(log))) == sup.OUTPUT_LINE_MAX
+
+    def test_a_startup_exit_quotes_the_solver(self):
+        h = Harness(exit_code=1, output="Exception: Chrome failed to start")
+        with patch.object(sup.app_logger, "warning") as warn:
+            assert h.sup.ensure_running() is None
+        assert ("exited during startup (code 1): Exception: Chrome failed to start"
+                in warn.call_args.args[0])
+        assert "Chrome failed to start" in h.sup.last_failure()
+
+    def test_a_taken_port_is_not_blamed_on_the_solver_output(self):
+        h = Harness(exit_code=1, port_busy=True, output="OSError: address in use")
+        h.sup.ensure_running()
+        assert "FLARESOLVERR_PORT" in h.sup.last_failure()
+        assert "OSError" not in h.sup.last_failure()
+
+    def test_a_start_that_times_out_quotes_the_solver(self):
+        h = Harness(ready_after=10_000, start_timeout=3.0, output="still launching")
+        assert h.sup.ensure_running() is None
+        assert h.sup.last_failure() == "not ready after 3s: still launching"
+
+    def test_a_failing_output_read_does_not_break_the_start_path(self):
+        h = Harness(exit_code=1)
+        h.sup._output_tail = MagicMock(side_effect=RuntimeError("boom"))
+        assert h.sup.ensure_running() is None
+        assert h.sup.last_failure() == "exited during startup (code 1)"
+
+    def test_last_failure_clears_once_it_starts(self):
+        h = Harness(exit_code=1, output="boom")
+        h.sup.ensure_running()
+        assert h.sup.last_failure()
+        h.exit_code = None
+        h.clock.now += sup.BACKOFF_MAX_SECONDS
+        assert h.sup.ensure_running() == sup.BASE_URL
+        assert h.sup.last_failure() == ""
 
 
 class TestLauncher:
