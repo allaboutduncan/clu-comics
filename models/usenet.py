@@ -111,7 +111,7 @@ def search_usenet_for_issue(
     mirroring the GetComics engine's decision shape.
     """
     from core.database import get_enabled_indexers
-    from models.getcomics import score_getcomics_result, accept_result, better_fallback
+    from models.getcomics import score_result, accept_result, better_accept, better_fallback
     from models.indexers import IndexerConfig, IndexerType, get_indexer_impl
 
     queries = _build_queries(series_name, issue_num)
@@ -154,22 +154,24 @@ def search_usenet_for_issue(
         + (f"; errors: {errors}" if errors else "")
     )
 
-    best_accept = None
+    accept_pick = None  # (result, score, year_matched), see better_accept
     best_fallback = None
     single_found = False
     scored = []
 
     for r in raw_results:
-        score, is_range, series_match, issue_matched = score_getcomics_result(
+        details = score_result(
             r.title, series_name, issue_num, issue_year,
             accept_variants=search_variants,
             series_volume=series_volume,
             volume_year=series_year,
             publisher_name=publisher_name,
             series_aliases=series_aliases,
-            return_issue_matched=True,
             collected_series=collected_series,
         )
+        score, is_range, series_match, issue_matched = (
+            details.score, details.range_contains_target,
+            details.series_match, details.issue_matched)
         decision = accept_result(
             score, is_range, series_match, single_issue_found=single_found
         )
@@ -189,12 +191,14 @@ def search_usenet_for_issue(
             "decision": decision,
         })
         if decision == "ACCEPT":
-            if best_accept is None or score > best_accept[1]:
-                best_accept = (r, score)
+            # A dated release beats an undated one whatever they score: the
+            # result set holds every volume's issue of this number (#876).
+            accept_pick = better_accept(accept_pick, r, score, details.year_matched)
             single_found = True
         elif decision == "FALLBACK":
             best_fallback = better_fallback(best_fallback, r, score)
 
+    best_accept = accept_pick[:2] if accept_pick else None
     chosen = best_accept or best_fallback
     return {
         "chosen": chosen,

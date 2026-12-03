@@ -330,6 +330,33 @@ cap: there is no shared call site. Tests:
   read from the text after the series name.
 - Not covered: a limit on pack size.
 
+### An Undated Title Never Beats the Dated Release (#876)
+
+Wanted ComicTitle (2026) #5, a Usenet result set held `ComicTitle 05` and
+`ComicTitle 005 [2026] [Digital] [F] [Shan-Empire]`. The undated one scored 65,
+the real release 60, and another volume's #5 was filed and tagged as the 2026
+issue. The back-catalogue cap above does not help: the wanted issue is current.
+Tests: `tests/mocked/test_getcomics_undated_release.py`.
+
+- **No year costs 10 in both branches of `_score_year`.** It cost 10 with only
+  an issue year and nothing once a volume year was known, which is every
+  mapped series. It stays a penalty, not a cap: GetComics lists new releases
+  undated and those must still download.
+- **Bracketed groups after the year group are release tags, not title words**
+  (`_strip_release_tags`, tightness only). Only groups *after* a group holding
+  a year: text outside brackets and a group before the year still count, so a
+  wrong year is still an extra word and is not rescued by its tags. The
+  volume's start year is an expected word like the issue's.
+- **`search_criteria` converts years to int** (`_as_year`). A year passed as
+  `"2026"` never equalled one read from a title and lost the +20.
+- **Usenet and DC++ pick their ACCEPT with `better_accept`**: a result with
+  `year_matched` beats one without, whatever the scores. That is the
+  guarantee; the two scoring fixes only make the scores agree with it most of
+  the time. `year_matched` is on `ComicScore` and reached through
+  `score_result()`, which `score_getcomics_result` wraps. The GetComics sweep
+  and the simulation do not use it: they have the year-refined second search
+  for an ambiguous result set.
+
 ### A Collected Series Needs a Collected Title (#730)
 
 A trade/hardcover series has "issues" that are volumes. "Laura Kinney –
