@@ -157,7 +157,7 @@ def search_dcpp_for_issue(
     ``chosen`` ((result, score) or None), ``tier``, ``best_accept``,
     ``best_fallback``, ``all_results`` (scored dicts) and ``errors``.
     """
-    from models.getcomics import score_getcomics_result, accept_result, better_fallback
+    from models.getcomics import score_result, accept_result, better_accept, better_fallback
 
     empty = {
         "chosen": None, "tier": None, "best_accept": None,
@@ -224,7 +224,7 @@ def search_dcpp_for_issue(
         + (f"; errors: {errors}" if errors else "")
     )
 
-    best_accept = None
+    accept_pick = None  # (result, score, year_matched), see better_accept
     best_fallback = None
     single_found = False
     scored = []
@@ -248,16 +248,18 @@ def search_dcpp_for_issue(
             })
             continue
 
-        score, is_range, series_match, issue_matched = score_getcomics_result(
+        details = score_result(
             scored_title, series_name, issue_num, issue_year,
             accept_variants=search_variants,
             series_volume=series_volume,
             volume_year=series_year,
             publisher_name=publisher_name,
             series_aliases=series_aliases,
-            return_issue_matched=True,
             collected_series=collected_series,
         )
+        score, is_range, series_match, issue_matched = (
+            details.score, details.range_contains_target,
+            details.series_match, details.issue_matched)
         decision = accept_result(
             score, is_range, series_match, single_issue_found=single_found
         )
@@ -279,12 +281,14 @@ def search_dcpp_for_issue(
         }
         scored.append(entry)
         if decision == "ACCEPT":
-            if best_accept is None or score > best_accept[1]:
-                best_accept = (entry, score)
+            # A dated release beats an undated one whatever they score: the
+            # result set holds every volume's issue of this number (#876).
+            accept_pick = better_accept(accept_pick, entry, score, details.year_matched)
             single_found = True
         elif decision == "FALLBACK":
             best_fallback = better_fallback(best_fallback, entry, score)
 
+    best_accept = accept_pick[:2] if accept_pick else None
     chosen = best_accept or best_fallback
     return {
         "chosen": chosen,
