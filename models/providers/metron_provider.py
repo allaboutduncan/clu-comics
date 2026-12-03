@@ -268,6 +268,8 @@ class MetronProvider(BaseProvider):
             if not api:
                 return None
 
+            from models import metron as metron_module
+
             issue = api.using(context=f"fetching issue {issue_id}").issue(int(issue_id))
             if not issue:
                 return None
@@ -281,7 +283,7 @@ class MetronProvider(BaseProvider):
                 id=str(issue.id),
                 series_id=str(series_id) if series_id else "",
                 issue_number=str(issue.number) if issue.number else "",
-                title=str(issue.name[0]) if issue.name else None,
+                title=metron_module.issue_title(issue),
                 cover_date=str(issue.cover_date) if issue.cover_date else None,
                 store_date=str(issue.store_date) if issue.store_date else None,
                 cover_url=str(issue.image) if issue.image else None,

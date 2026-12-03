@@ -298,6 +298,26 @@ class TestMetronProviderGetIssue:
         assert result.issue_number == "1"
 
     @patch("models.metron.get_api")
+    def test_get_issue_reads_a_real_mokkari_issue(self, mock_get_api, metron_creds):
+        """mokkari 5 has no ``Issue.name``; a MagicMock hid the AttributeError,
+        which made get_issue answer None for every real issue."""
+        from mokkari.schemas.issue import Issue
+        from models.providers.metron_provider import MetronProvider
+
+        mock_api = MagicMock()
+        mock_api.issue.return_value = Issue.model_construct(
+            id=188125, number="5", series=None,
+            collection_title="Sacred Places", story_titles=["The Garden (I)"],
+            cover_date=None, store_date=None, image=None, desc="Collects...",
+        )
+        mock_get_api.return_value = _client(mock_api)
+
+        result = MetronProvider(credentials=metron_creds).get_issue("188125")
+
+        assert isinstance(result, IssueResult)
+        assert result.title == "Sacred Places"
+
+    @patch("models.metron.get_api")
     def test_issue_not_found(self, mock_get_api, metron_creds):
         from models.providers.metron_provider import MetronProvider
 

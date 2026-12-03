@@ -901,6 +901,53 @@ class TestMapToComicinfo:
         assert result["LanguageISO"] == "en"
         assert result["MetronId"] == 500
 
+    # #875: Abe Sapien TPB (2008) #5 is "Sacred Places" and was tagged with its
+    # first story, "The Garden (I)".
+    def test_collection_title_beats_the_first_story_title(self):
+        from models.metron import map_to_comicinfo
+
+        result = map_to_comicinfo({
+            "id": 188125, "number": "5",
+            "collection_title": "Sacred Places",
+            "story_titles": ["The Garden (I)", "The Garden (II)"],
+        })
+        assert result["Title"] == "Sacred Places"
+
+    def test_collection_title_under_the_raw_api_names(self):
+        from models.metron import map_to_comicinfo
+
+        result = map_to_comicinfo({
+            "id": 188125, "number": "5",
+            "title": "Sacred Places", "name": ["The Garden (I)"],
+        })
+        assert result["Title"] == "Sacred Places"
+
+    @pytest.mark.parametrize("blank", ["", "   ", None])
+    def test_single_issue_keeps_its_story_title(self, blank):
+        from models.metron import map_to_comicinfo
+
+        result = map_to_comicinfo({
+            "id": 1, "number": "1",
+            "collection_title": blank, "story_titles": ["The Beginning"],
+        })
+        assert result["Title"] == "The Beginning"
+
+    def test_collection_title_on_a_real_mokkari_issue(self):
+        """The mokkari model, not a dict: its fields are the renamed ones."""
+        from mokkari.schemas.issue import Issue
+        from models.metron import issue_title
+
+        issue = Issue.model_construct(
+            collection_title="Sacred Places", story_titles=["The Garden (I)"]
+        )
+        assert issue_title(issue) == "Sacred Places"
+        assert issue_title(Issue.model_construct(
+            collection_title="", story_titles=["The Beginning"]
+        )) == "The Beginning"
+        assert issue_title(Issue.model_construct(
+            collection_title="", story_titles=[]
+        )) is None
+
     def test_minimal_data(self):
         from models.metron import map_to_comicinfo
 
