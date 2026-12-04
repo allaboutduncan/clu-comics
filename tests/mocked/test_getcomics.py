@@ -1889,6 +1889,43 @@ class TestScoreGetcomicsResult:
         score, range_hit, series_match = score_getcomics_result(title, series, issue, 2026)
         assert accept_result(score, range_hit, series_match) != "ACCEPT"
 
+    @pytest.mark.parametrize("title,series", [
+        # "&" in the series, "and" in the title, plus a colon against a dash:
+        # each strict form fixed one of the two and the loose key dropped the
+        # "&" but kept the word, so nothing matched and the score was 0.
+        ("Deadpool and Wolverine – WWIII #2 (2024)", "Deadpool & Wolverine: WWIII"),
+        ("Deadpool and Wolverine – WWIII #2 (2024)", "Deadpool & Wolverine WWIII"),
+        ("Deadpool and Wolverine: WWIII #2 (2024)", "Deadpool & Wolverine: WWIII"),
+        ("Deadpool And Wolverine – WWIII #2 (2024)", "Deadpool&Wolverine: WWIII"),
+        # The other direction already worked.
+        ("Deadpool & Wolverine – WWIII #2 (2024)", "Deadpool and Wolverine: WWIII"),
+    ])
+    def test_ampersand_is_and_with_mixed_separators(self, title, series):
+        from models.getcomics import score_getcomics_result, accept_result
+        score, range_hit, series_match = score_getcomics_result(title, series, "2", 2024)
+        assert series_match is True
+        assert score == 95
+        assert accept_result(score, range_hit, series_match) == "ACCEPT"
+
+    @pytest.mark.parametrize("title,series", [
+        # Another book that only starts the same way
+        ("Deadpool and Wolverine – Weapon X-Traction #2 (2024)", "Deadpool & Wolverine: WWIII"),
+        # "and" is not dropped: the series has no "&" to stand for it
+        ("Deadpool and Wolverine – WWIII #2 (2024)", "Deadpool Wolverine: WWIII"),
+        # A word that merely starts with "and"
+        ("Deadpool Andromeda – WWIII #2 (2024)", "Deadpool & romeda: WWIII"),
+    ])
+    def test_ampersand_as_and_still_rejects(self, title, series):
+        from models.getcomics import score_getcomics_result, accept_result
+        score, range_hit, series_match = score_getcomics_result(title, series, "2", 2024)
+        assert accept_result(score, range_hit, series_match) != "ACCEPT"
+
+    def test_strip_loose_prefix_reads_ampersand_as_and(self):
+        from models.getcomics import _strip_loose_prefix
+        assert _strip_loose_prefix(
+            "deadpool and wolverine – wwiii #2 (2024)", "deadpool & wolverine: wwiii"
+        ) == " #2 (2024)"
+
     def test_strip_loose_prefix_cuts_original_title(self):
         from models.getcomics import _strip_loose_prefix
         assert _strip_loose_prefix(

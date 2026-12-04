@@ -410,6 +410,15 @@ for regular Batman #2.
 
 The swap logic allows matching "The Flash" with "Flash" for series flexibility. However, if a search uses "The " prefix and the result doesn't (or vice versa), it's treated as a different series to prevent false matches.
 
+### `&` Is the Word "and" in the Loose Match
+
+`_strip_loose_prefix` retries a series holding `&` with it spelled "and". Each
+strict form in `_score_series_match` normalizes one kind of punctuation, and
+the loose key turned `&` into a space but kept the word, so "Deadpool &
+Wolverine: WWIII" scored 0 against "Deadpool and Wolverine – WWIII #2 (2024)".
+Only the series is respelled: a title's "and" is never dropped against a
+series that has no `&`.
+
 ### Crossover Detection
 
 Crossover keywords (`CROSSOVER_KEYWORDS` config) identify mashup/crossover series names where a year-like number is followed by a crossover separator:
