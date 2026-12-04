@@ -895,3 +895,50 @@ class TestPartNumberInTitleIsNotTheIssue:
         status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
 
         assert status["22"]["found"] is True
+
+
+COLLECTED_REPORTED = [
+    # (series, file, (number, issue name) pairs, the numbers that are owned)
+    ("Gambit: Hath No Fury", "Gambit - Hath No Fury 001 (2005) - Volume 2.cbr",
+     [("1", "Volume 2")], ["1"]),
+    ("JLA: Tower of Babel", "JLA - Tower of Babel 001 (2001) - Vol. 7.cbr",
+     [("1", "Vol. 7")], ["1"]),
+    ("The Unbeatable Squirrel Girl", "The Unbeatable Squirrel Girl V2 001 (2015).cbz",
+     [("1", "Volume 1"), ("2", "Volume 2")], ["1"]),
+    ("Amazing Spider-Man: Learning To Crawl",
+     "Amazing Spider-Man - Learning To Crawl 001.1 (2014) - Volume 1.1.cbz",
+     [("1.1", "Volume 1.1")], ["1.1"]),
+    ("Avengers by Jason Aaron", "Avengers by Jason Aaron 004 (2021) - Volume 1.cbz",
+     [("1", "Volume 1"), ("2", "Volume 2"), ("3", "Volume 3"), ("4", "Volume 4")], ["4"]),
+    # Volume-marker naming is still the volume.
+    ("Saga", "Saga v07 (2015).cbz", [("7", "Vol. 7"), ("8", "Vol. 8")], ["7"]),
+    ("Monstress", "Monstress V02 - The Blood 2026.cbz",
+     [("1", "Vol. 1"), ("2", "Vol. 2")], ["2"]),
+]
+
+
+class TestCollectedSeriesIssuePosition:
+    """#880: on a collected series the scan read the first volume marker
+    anywhere in the name, so "Gambit - Hath No Fury 001 (2005) - Volume 2"
+    was volume 2. The filename tier had reported issue #1 missing since #795;
+    after #879 the pattern tier refused its own hit as well, and 195 owned
+    trades in one library became wanted."""
+
+    @pytest.mark.parametrize("pattern", [
+        "{series_name} {issue_number} ({year})",
+        "{series_name} {issue_number} ({year}) - {issue_title}",
+        "",
+    ])
+    @pytest.mark.parametrize("name,filename,issues,owned", COLLECTED_REPORTED)
+    def test_number_before_the_year_is_the_issue(
+            self, db_connection, tmp_path, name, filename, issues, owned, pattern):
+        from helpers.collection import is_collected_series, match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, name, [filename], issues, pattern=pattern)
+        issue_objs, series_obj = _objs(series_id)
+        assert is_collected_series(name, issue_objs)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == owned
+        assert status[owned[0]]["file_path"].endswith(filename)

@@ -108,6 +108,26 @@ def _blank(text, pattern):
     return pattern.sub(lambda m: " " * len(m.group()), text)
 
 
+def _marker_is_not_the_number(marker, in_position, text, group_at):
+    """True when a collected series' file is numbered in the issue position.
+
+    ``in_position`` is the last bare number before the first group, or None.
+    With none there the marker is all the name has. Otherwise the marker
+    yields in two shapes: it sits after the group ("001 (2005) - Volume 2"),
+    or the number follows it directly and is not a year ("V2 001 (2015)";
+    "v07 2015 (Digital)" is still volume 7).
+    """
+    if in_position is None:
+        return False
+    if marker.start() >= group_at:
+        return True
+    return (
+        in_position.start() >= marker.end()
+        and not text[marker.end():in_position.start()].strip()
+        and not _YEAR_SHAPED.fullmatch(in_position.group(1))
+    )
+
+
 def issue_numbers(stem, start=0, prefer_volume=False):
     """The issue number(s) a filename names, and whether it names a range.
 
@@ -125,7 +145,12 @@ def issue_numbers(stem, start=0, prefer_volume=False):
 
     1. A range, "001-006": every number in it.
     2. An explicit "#N" / "Issue N", wherever it sits.
-    3. With ``prefer_volume``, a volume marker ("v07", "Vol. 2", "Book 2").
+    3. With ``prefer_volume``, a volume marker ("v07", "Vol. 2", "Book 2"),
+       unless the name has a number in the issue position (rule 4) and the
+       marker is not it: the marker sits after the first group, where it is
+       title text ("001 (2005) - Volume 2" is #1, #880), or a number that is
+       not a year comes straight after it ("V2 001 (2015)" is #1 of series
+       volume 2, the filing matcher's #807 rule).
     4. The last number before the first "(...)"/"[...]" group.
     5. No number there: the first number after the series name ("400 -
        Knightfall Part 1" is #400). When the series name was not recognised
@@ -152,20 +177,23 @@ def issue_numbers(stem, start=0, prefer_volume=False):
         return [explicit.group(1)], False
 
     volumes = list(_VOLUME_TOKEN.finditer(text, start))
-    if prefer_volume:
-        markers = sorted(
-            volumes + list(_BOOK_TOKEN.finditer(text, start)),
-            key=lambda m: m.start(),
-        )
-        if markers:
-            return [markers[0].group(2)], False
-
+    books = list(_BOOK_TOKEN.finditer(text, start))
     # "01 of 12": the count is not the issue. A volume ordinal is not either.
+    # Blanking keeps every offset, so a marker's span still indexes ``text``.
     text = _blank(_blank(text, _OF_COUNT), _VOLUME_TOKEN)
     tokens = list(_BARE_TOKEN.finditer(text, start))
     before_group = [t for t in tokens if t.start() < group_at]
-    if first_group and before_group:
-        return [before_group[-1].group(1)], False
+    in_position = before_group[-1] if first_group and before_group else None
+
+    if prefer_volume:
+        markers = sorted(volumes + books, key=lambda m: m.start())
+        if markers and not _marker_is_not_the_number(
+            markers[0], in_position, text, group_at
+        ):
+            return [markers[0].group(2)], False
+
+    if in_position is not None:
+        return [in_position.group(1)], False
     if tokens:
         if after_series:
             return [tokens[0].group(1)], False

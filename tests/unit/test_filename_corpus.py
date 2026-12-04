@@ -229,6 +229,20 @@ NAMED = [
     ("Batman and Robin v07 - Robin Rises (2015)", "Batman and Robin", True, ["07"], False),
     ("Batman and Robin Book 2 (2015)", "Batman and Robin", True, ["2"], False),
     ("Avengers Omnibus 002 (2023)", "Avengers Omnibus", True, ["002"], False),
+    # #880: on a collected series too, a marker after the first group is
+    # title text when a number sits before the group...
+    ("Gambit - Hath No Fury 001 (2005) - Volume 2", "Gambit - Hath No Fury", True, ["001"], False),
+    ("JLA - Tower of Babel 001 (2001) - Vol. 7", "JLA - Tower of Babel", True, ["001"], False),
+    ("Amazing Spider-Man - Learning To Crawl 001.1 (2014) - Volume 1.1",
+     "Amazing Spider-Man - Learning To Crawl", True, ["001.1"], False),
+    ("Avengers by Jason Aaron 004 (2021) - Volume 1", "Avengers by Jason Aaron", True, ["004"], False),
+    ("X 011 (2001) - Book 3", "X", True, ["011"], False),
+    # ...and a marker with a number straight after it is the series volume.
+    ("The Unbeatable Squirrel Girl V2 001 (2015)", "The Unbeatable Squirrel Girl", True, ["001"], False),
+    # A year straight after the marker is not an issue number, and with no
+    # number before the group the marker after it is still the volume.
+    ("Saga v07 2015 (Digital)", "Saga", True, ["07"], False),
+    ("All-New Doop (2014) Volume 01 TPB", "All-New Doop", True, ["01"], False),
     ("Batman v2 012", "Batman", False, ["012"], False),
     ("Batman Vol. 3 050 (2018)", "Batman", False, ["050"], False),
     ("Batman v2 (2011)", "Batman", False, [], False),

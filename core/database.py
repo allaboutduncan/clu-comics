@@ -1439,6 +1439,31 @@ def _init_db_locked():
             except sqlite3.OperationalError:
                 pass
 
+        # Seventh cause (#880): on a collected series the number before the
+        # year was passed over for a "Volume N" in the title, so "X 001 (2005)
+        # - Volume 2" was cached as missing and the owned trade became wanted.
+        # wanted_issues is only rebuilt when it is empty.
+        c.execute(
+            "SELECT value FROM user_preferences "
+            "WHERE key = 'collection_status_collected_issue_position_purge'"
+        )
+        if not c.fetchone():
+            try:
+                c.execute("DELETE FROM collection_status")
+                purged = c.rowcount
+                c.execute("DELETE FROM wanted_issues")
+                c.execute(
+                    "INSERT OR REPLACE INTO user_preferences (key, value, category, updated_at) "
+                    "VALUES ('collection_status_collected_issue_position_purge', 'true', 'migration', CURRENT_TIMESTAMP)"
+                )
+                if purged:
+                    app_logger.info(
+                        f"Purged {purged} cached collection-status rows "
+                        "(collected-series issue position fix); series will re-match on next view"
+                    )
+            except sqlite3.OperationalError:
+                pass
+
         # Create issue_manual_status table (for manually marking issues as owned/skipped)
         c.execute("""
             CREATE TABLE IF NOT EXISTS issue_manual_status (
