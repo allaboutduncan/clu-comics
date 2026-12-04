@@ -721,6 +721,14 @@ class TestCollectionStatusTitlePartNumberPurge:
         assert self._counts(db_connection) == (1, 1)
 
 
+class TestCollectionStatusCollectedIssuePositionPurge(TestCollectionStatusTitlePartNumberPurge):
+    """Seventh one-time purge, for #880: on a collected series the number
+    before the year was passed over for a "Volume N" in the title, so owned
+    trades were cached as missing and put on the wanted list."""
+
+    MARKER = "collection_status_collected_issue_position_purge"
+
+
 class TestCollectionStatusFormatAfterYearPurge:
     """Fourth one-time purge, for #857.
 

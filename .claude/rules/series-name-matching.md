@@ -73,6 +73,21 @@ Things that look arbitrary and are not:
   start "Vol. N"). `Series V02 - Title 2026` is volume 2 there; `Batman v2 012`
   is #12 and `Batman v2 (2011)` is nothing. A spelled-out `Volume 003` is read
   on any series, but only when the name carries no other number.
+- **On a collected series the issue position still outranks the marker
+  (#880).** The collected reading took the first marker anywhere, so
+  `Gambit - Hath No Fury 001 (2005) - Volume 2` (a one-book ComicVine trade
+  volume whose issue #1 is titled "Volume 2") was volume 2. 4c had reported
+  those missing since #795; once 4a asked the same reading (#879) it refused
+  its own hits too, and 195 owned trades in one library became wanted. The
+  marker yields when a number sits before the first group and either the
+  marker comes after the group, or that number follows the marker directly
+  and is not a year (`Squirrel Girl V2 001 (2015)` is #1, the #807 rule).
+  `Saga v07 (2015)`, `Saga v07 2015 (Digital)`, `Series V02 - Title 2026` and
+  `All-New Doop (2014) Volume 01 TPB` are still the volume. The fix is in
+  `filename_parse.issue_numbers`, not at 4a: comparing 4a against the
+  non-collected reading leaves 4c wrong for installs with no rename pattern.
+  Not covered: `Series 022 - Title, Volume 4 (2026)` still reads 4. Shipped a
+  purge (`collection_status_collected_issue_position_purge`).
 - **A format word after the year disqualifies a file only when no number
   comes before the year (#857).** `Symbiote Spider-Man (2019) Volume 01 TPB`
   in the five-issue series' folder was #1: `names_other_publication_type`
