@@ -53,6 +53,10 @@ class TestFilingAcceptsWhatTheScorerDownloads:
         ("Batman/Superman", "Batman + Superman 005 (2019).cbz"),
         ("Batman + Superman", "Batman Superman 005 (2019).cbz"),
         ("AT&T", "ATT 005.cbz"),
+        # "&" against "and" and ":" against a dash at once: the scorer takes
+        # "Deadpool and Wolverine – WWIII #5 (2024)" for this series.
+        ("Deadpool & Wolverine: WWIII", "Deadpool and Wolverine - WWIII 005 (2024).cbz"),
+        ("Deadpool & Wolverine: WWIII", "Deadpool and Wolverine – WWIII 005 (2024).cbz"),
     ])
     def test_filename_tier_files_them(self, series, filename):
         assert _files(series, filename)

@@ -519,7 +519,19 @@ def _strip_loose_prefix(title: str, series: str) -> str | None:
 
     The cut is made in the original ``title``, so its punctuation survives.
     Returns None when ``title`` does not start with the series as whole words.
+
+    An ``&`` in the series is also tried as the word "and": the key turns the
+    character into a space but keeps the word, so "Deadpool & Wolverine:
+    WWIII" never matched "Deadpool and Wolverine – WWIII". Only the series is
+    respelled, so a title's "and" is never dropped against a series without one.
     """
+    rest = _strip_loose_prefix_exact(title, series)
+    if rest is None and '&' in series:
+        rest = _strip_loose_prefix_exact(title, re.sub(r'\s*&\s*', ' and ', series))
+    return rest
+
+
+def _strip_loose_prefix_exact(title: str, series: str) -> str | None:
     title_key, title_idx = _loose_series_key(title)
     series_key = _loose_series_key(series)[0].strip()
     if not series_key or not title_key.startswith(series_key):
