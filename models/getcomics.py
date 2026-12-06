@@ -2494,6 +2494,12 @@ def _score_issue_title(result_title: str, search: SearchCriteria) -> ComicScore:
     # Night #1 – 6 (2017-2018)" for the series that started in 2012 (#730).
     if range_contains_target and year_mismatch:
         return ComicScore(score=-100, range_contains_target=True)
+    # ...and so is a pack that began before the wanted volume did. When one run
+    # ends in the year the next begins, the old run's span holds the wanted
+    # issue's year and reads as a match above: "Marvel Adventures – Spider-Man
+    # #1 – 61 (2005-2010)" tied with the real 2010 pack (#858).
+    if range_contains_target and _span_starts_before_volume(result_title, search.volume_year):
+        return ComicScore(score=-100, range_contains_target=True)
 
     # Phase 3: Title tightness (+15/-10)
     score += _score_title_tightness(title_lower, series_lower, issue_num, is_dot_issue, search)
@@ -2573,6 +2579,19 @@ def _year_in_title_span(title: str, year: int | None) -> bool:
     if not year:
         return False
     return any(int(a) <= year <= int(b) for a, b in _YEAR_SPAN.findall(title))
+
+
+def _span_starts_before_volume(title: str, volume_year: int | None) -> bool:
+    """True when a "(2005-2010)" span in the title opens before the volume began.
+
+    A run cannot start before its own series, whatever issue it starts on, so
+    this does not ask for "#1". One year is tolerated, as everywhere else
+    (cover date against store date). No span or no volume year says nothing:
+    the reading-list path has no volume year and is untouched.
+    """
+    if not volume_year:
+        return False
+    return any(int(a) < volume_year - 1 for a, _ in _YEAR_SPAN.findall(title))
 
 
 _ONESHOT_NOISE = frozenset({

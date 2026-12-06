@@ -302,6 +302,13 @@ cap: there is no shared call site. Tests:
   would reject every long run for a mid-run issue on the reading-list path,
   which has no volume year. With no volume year a pack dated one year off is
   penalised but kept (cover date against store date).
+- **A pack whose span opens before the wanted volume began is -100** (#858,
+  `_span_starts_before_volume`). The span rule above made "Marvel Adventures –
+  Spider-Man #1 – 61 (2005-2010)" a year match for the 2010 series' #1, tying
+  with the real pack, because one run ended the year the next began. It asks
+  nothing about "#1": a run cannot predate its own series. One year of
+  tolerance, range titles only, and only with a volume year, so the
+  reading-list path is untouched.
 - **The best FALLBACK wins** (`better_fallback`, used by the sweep, the
   simulation, Usenet and DC++). All four kept the first one, so a pack that
   barely qualified beat a clean one later in the list.
