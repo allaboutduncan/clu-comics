@@ -384,6 +384,15 @@ so the series could only ever download the wrong thing.
   ("TPB", "TPB/HC"), which is how ComicVine names a one-volume trade's only
   issue. The filer shares the function, so such a series now reads a `v01`
   filename marker as the number too. That only adds matches.
+- **And an issue Metron named for its series** (#856): Metron's issue name is
+  the series, the series type's format, the year and the number ("The Power
+  Fantasy TPB (2025) #3"), and the stored series name carries no format. The
+  series scored as singles, so the 2024 single #3 was downloaded as trade
+  volume 3 and downloaded again when deleted. The format must sit directly
+  before the "(year) #n" that ends the name (`_SERIES_FORMAT_ISSUE_NAME`); a
+  single there is "Series (2024) #3". No series type is stored, which is why
+  this reads the name. A single already filed as a volume still reads as
+  owned: nothing in its name says otherwise, so the user deletes it.
 - DC++'s `_normalize_hub_title` drops the `vN` token before scoring, so a
   collected series finds nothing there rather than the single. Not fixed.
 

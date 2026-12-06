@@ -312,6 +312,23 @@ class TestFallbackIssueNumbers:
         # A format word that is only part of an issue title is not one.
         ("Batman", ["HC Andersen's Tale", "Knightfall"], False),
         ("Batman", ["TPB", "Knightfall", "Knightquest"], False),
+        # Metron names an issue for its series, with the series type's format
+        # between the name and the year (#856).
+        ("The Power Fantasy", ["The Power Fantasy TPB (2025) #1",
+                               "The Power Fantasy TPB (2025) #2",
+                               "The Power Fantasy TPB (2025) #3"], True),
+        ("Saga", ["Saga HC (2014) #1"], True),
+        ("Blankets", ["Blankets GN (2003) #1"], True),
+        ("Batman", ["Batman Omnibus (2019) #1", "Batman Omnibus (2019) #2"], True),
+        # Metron's name for a single issue carries no format.
+        ("The Power Fantasy", ["The Power Fantasy (2024) #1",
+                               "The Power Fantasy (2024) #2"], False),
+        # The format must sit directly before the "(year) #n" that ends the
+        # name. Anywhere else it is a word in a title.
+        ("Batman", ["The TPB Heist (2019) #1", "Knightfall"], False),
+        ("Batman", ["Batman TPB Tales", "Batman HC (2019)"], False),
+        ("Batman", ["Batman (2016) #5 TPB Preview", "HC (2019) #1 and more"], False),
+        ("Batman", ["Batman Annual (2016) #1", "Batman Annual (2016) #2"], False),
     ])
     def test_is_collected_series(self, series, names, expected):
         from helpers.collection import is_collected_series

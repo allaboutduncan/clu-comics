@@ -501,9 +501,17 @@ _VOLUME_ISSUE_NAME = re.compile(
     re.IGNORECASE)
 # An issue whose whole name is a format: ComicVine names a one-volume trade's
 # only issue "TPB", "HC" or "TPB/HC" (#730).
+_FORMAT_WORD = r'(?:tpb|tp|hc|sc|gn|ogn|hardcover|softcover|trade paperback|omnibus)'
 _FORMAT_ISSUE_NAME = re.compile(
-    r'^\s*(?:tpb|tp|hc|sc|gn|ogn|hardcover|softcover|trade paperback|omnibus)'
-    r'(?:\s*[/&,]\s*(?:tpb|tp|hc|sc|gn|ogn|hardcover|softcover|trade paperback|omnibus))*\s*$',
+    rf'^\s*{_FORMAT_WORD}(?:\s*[/&,]\s*{_FORMAT_WORD})*\s*$',
+    re.IGNORECASE)
+# Metron names an issue for its series and number, with the series type's
+# format between the series name and the year: "The Power Fantasy TPB (2025)
+# #3" (#856). The format must sit directly before the "(year) #n" that ends
+# the name; anywhere else it is a word in an issue title. A single issue's
+# name there is "The Power Fantasy (2024) #3", with no format.
+_SERIES_FORMAT_ISSUE_NAME = re.compile(
+    rf'^.*\S\s+{_FORMAT_WORD}\s*\((?:19|20)\d{{2}}\)\s*#\s*\S+\s*$',
     re.IGNORECASE)
 
 
@@ -660,8 +668,9 @@ def is_collected_series(series_name, issues):
     """True when the series' "issues" are collected volumes (TPB, Omnibus...).
 
     No provider series type is stored, so the evidence is the name (a format
-    word) or the issue list (at least half the issues are named "Vol. N", or
-    are named nothing but a format: "TPB", "TPB/HC").
+    word) or the issue list (at least half the issues are named "Vol. N",
+    are named nothing but a format: "TPB", "TPB/HC", or carry the format before
+    the year the way Metron names them: "Series TPB (2025) #3").
     Such a series' files are commonly named "Series V02 - Title 2026" or
     "Series v07 (2015)", and the "v07" is the number. On a singles series the
     same marker is the series volume ("Batman v2 012"), which is why this is
@@ -682,7 +691,8 @@ def is_collected_series(series_name, issues):
     if not names:
         return False
     volumes = sum(1 for name in names
-                  if _VOLUME_ISSUE_NAME.match(name) or _FORMAT_ISSUE_NAME.match(name))
+                  if _VOLUME_ISSUE_NAME.match(name) or _FORMAT_ISSUE_NAME.match(name)
+                  or _SERIES_FORMAT_ISSUE_NAME.match(name))
     return volumes > 0 and volumes * 2 >= len(names)
 
 
