@@ -10,6 +10,7 @@ from core.database import (
     create_api_token,
     create_user,
     get_user_by_username,
+    set_user_folders,
     set_user_libraries,
 )
 from tests.factories.db_factories import create_library
@@ -149,11 +150,18 @@ class TestOpdsMultiUser:
     def test_valid_credentials(self, client):
         assert client.get("/opds/", headers=_basic("reader", "readerpass")).status_code == 200
 
-    def test_to_read_is_per_user(self, client):
+    def test_to_read_is_per_user(self, client, tmp_path):
         reader_id = get_user_by_username("reader")["id"]
         owner_id = get_user_by_username("owner")["id"]
-        add_to_read("/data/reader-book.cbz", user_id=reader_id)
-        add_to_read("/data/owner-book.cbz", user_id=owner_id)
+        # The feed names only what the user may read, so the reader needs the
+        # library these paths live in.
+        shared = tmp_path / "Shared"
+        shared.mkdir()
+        lib_id = create_library(name="Shared", path=str(shared))
+        set_user_libraries(reader_id, [lib_id])
+        set_user_folders(reader_id, [str(shared)])
+        add_to_read(str(shared / "reader-book.cbz"), user_id=reader_id)
+        add_to_read(str(shared / "owner-book.cbz"), user_id=owner_id)
 
         reader_feed = client.get("/opds/to-read",
                                  headers=_basic("reader", "readerpass")).get_data(as_text=True)

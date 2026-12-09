@@ -206,3 +206,144 @@ class TestTryFullExtraction:
                             lambda cmd, **k: seen.update(k) or subprocess.CompletedProcess(cmd, 0))
         cp._try_full_extraction(["unrar"], "/x/a.cbr", str(tmp_path))
         assert seen.get("timeout"), "a hung tool would hold a request thread for good"
+
+
+# ---------------------------------------------------------------------------
+# Pages: which entries are pages, their order, reading one, fitting one
+# ---------------------------------------------------------------------------
+
+def _image(fmt, size, color="red"):
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _zip(path, members):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in members:
+            zf.writestr(name, data)
+    return str(path)
+
+
+class TestPageNames:
+    def test_order_is_natural_not_lexical(self):
+        assert cp.sort_page_names(["10.jpg", "2.jpg", "1.png"]) == ["1.png", "2.jpg", "10.jpg"]
+
+    def test_order_ignores_case(self):
+        assert cp.sort_page_names(["B.jpg", "a.jpg"]) == ["a.jpg", "B.jpg"]
+
+    @pytest.mark.parametrize("name", [
+        "ComicInfo.xml", "__MACOSX/1.jpg", "sub/.hidden.jpg", ".DS_Store", "notes.txt",
+    ])
+    def test_what_is_not_a_page(self, name):
+        assert cp.is_page_name(name) is False
+
+    @pytest.mark.parametrize("name", ["1.JPG", "a/b/2.webp", "3.gif", "4.bmp", "5.jpeg"])
+    def test_what_is_a_page(self, name):
+        assert cp.is_page_name(name) is True
+
+
+class TestListAndRead:
+    @pytest.fixture
+    def comic(self, tmp_path):
+        return _zip(tmp_path / "A 001.cbz", [
+            ("10.jpg", b"ten"), ("2.jpg", b"two"), ("1.png", b"one"),
+            ("ComicInfo.xml", b"<ComicInfo/>"),
+        ])
+
+    def test_lists_pages_in_reading_order(self, comic):
+        assert cp.list_pages(comic) == ("1.png", "2.jpg", "10.jpg")
+        assert cp.page_count(comic) == 3
+
+    def test_reads_a_page_with_its_type(self, comic):
+        assert cp.read_page(comic, 0) == (b"one", "image/png")
+        assert cp.read_page(comic, 2) == (b"ten", "image/jpeg")
+
+    @pytest.mark.parametrize("index", [-1, 3])
+    def test_a_page_that_does_not_exist_raises(self, comic, index):
+        with pytest.raises(cp.PageOutOfRange):
+            cp.read_page(comic, index)
+
+    def test_entries_carry_the_uncompressed_size(self, comic):
+        assert cp.page_entries(comic) == [
+            {"index": 0, "name": "1.png", "size": 3},
+            {"index": 1, "name": "2.jpg", "size": 3},
+            {"index": 2, "name": "10.jpg", "size": 3},
+        ]
+
+    def test_a_type_without_a_reader_raises(self, tmp_path):
+        pdf = tmp_path / "book.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        assert cp.is_supported(str(pdf)) is False
+        with pytest.raises(cp.UnsupportedFormat):
+            cp.list_pages(str(pdf))
+
+    def test_the_listing_is_cached_between_requests(self, comic, monkeypatch):
+        cp.list_pages(comic)
+        opened = []
+        real = cp.zipfile.ZipFile
+        monkeypatch.setattr(cp.zipfile, "ZipFile",
+                            lambda *a, **k: opened.append(a) or real(*a, **k))
+        assert cp.page_count(comic) == 3
+        assert opened == [], "a prefetching client must not re-list the archive per page"
+
+    def test_a_rewritten_comic_is_listed_again(self, comic):
+        assert cp.page_count(comic) == 3
+        _zip(comic, [("1.jpg", b"only page, and a different size")])
+        os.utime(comic, (1, 1))
+        assert cp.list_pages(comic) == ("1.jpg",)
+
+    def test_the_cache_is_bounded(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cp, "_LISTING_CACHE_SIZE", 2)
+        for n in range(4):
+            cp.list_pages(_zip(tmp_path / f"{n}.cbz", [("1.jpg", b"x")]))
+        assert len(cp._listing_cache) <= 2
+
+
+class TestClampWidth:
+    @pytest.mark.parametrize("raw, expected", [
+        ("800", 800), (800, 800), ("10", cp.MIN_PAGE_WIDTH), ("99999", cp.MAX_PAGE_WIDTH),
+        (None, None), ("", None), ("{maxWidth}", None), ("0", None), ("-5", None),
+    ])
+    def test_clamp(self, raw, expected):
+        assert cp.clamp_width(raw) == expected
+
+
+class TestFitPage:
+    def _size(self, data):
+        import io
+        from PIL import Image
+
+        return Image.open(io.BytesIO(data)).size
+
+    def test_a_wider_page_is_shrunk_to_a_jpeg_keeping_its_shape(self):
+        data, mimetype = cp.fit_page(_image("PNG", (800, 1200)), "image/png", max_width=400)
+        assert mimetype == "image/jpeg"
+        assert self._size(data) == (400, 600)
+
+    def test_a_narrower_page_is_returned_untouched(self):
+        original = _image("PNG", (300, 450))
+        assert cp.fit_page(original, "image/png", max_width=400) == (original, "image/png")
+
+    def test_no_width_returns_the_page_untouched(self):
+        original = _image("JPEG", (800, 1200))
+        assert cp.fit_page(original, "image/jpeg") == (original, "image/jpeg")
+
+    def test_a_type_that_is_not_allowed_is_re_encoded(self):
+        data, mimetype = cp.fit_page(
+            _image("WEBP", (50, 50)), "image/webp", allowed_types={"image/jpeg", "image/png"})
+        assert mimetype == "image/jpeg"
+        assert self._size(data) == (50, 50)
+
+    def test_an_allowed_type_is_left_alone(self):
+        original = _image("PNG", (50, 50))
+        assert cp.fit_page(original, "image/png", allowed_types={"image/png"})[0] is original
+
+    def test_bytes_that_are_not_an_image_come_back_as_they_were(self):
+        assert cp.fit_page(b"not an image", "image/jpeg", max_width=100) == (
+            b"not an image", "image/jpeg")

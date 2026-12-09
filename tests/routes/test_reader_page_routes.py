@@ -128,8 +128,8 @@ class TestCbrFallback:
         return path
 
     def test_a_complete_page_is_served_from_rarfile(self, client, cbr):
-        with patch("routes.reading.rarfile.RarFile", return_value=self._Rar(self.JPEG)), \
-                patch("routes.reading._extract_single_rar_entry") as fallback:
+        with patch("core.comic_pages.rarfile.RarFile", return_value=self._Rar(self.JPEG)), \
+                patch("core.comic_pages._extract_single_rar_entry") as fallback:
             resp = _page(client, cbr, 0)
         assert resp.data == self.JPEG
         fallback.assert_not_called()
@@ -137,21 +137,21 @@ class TestCbrFallback:
     def test_truncated_data_goes_to_the_fallback(self, client, cbr):
         truncated = self.JPEG[:-2]
         archive = self._Rar(truncated)
-        with patch("routes.reading.rarfile.RarFile", return_value=archive), \
-                patch("routes.reading._extract_single_rar_entry", return_value=self.JPEG) as fallback:
+        with patch("core.comic_pages.rarfile.RarFile", return_value=archive), \
+                patch("core.comic_pages._extract_single_rar_entry", return_value=self.JPEG) as fallback:
             resp = _page(client, cbr, 0)
         assert resp.data == self.JPEG
         assert fallback.call_args[0][1] == "1.jpg"
         assert archive.closed, "the archive is released before a tool opens it"
 
     def test_a_read_error_goes_to_the_fallback(self, client, cbr):
-        with patch("routes.reading.rarfile.RarFile", return_value=self._Rar(raises=True)), \
-                patch("routes.reading._extract_single_rar_entry", return_value=self.JPEG):
+        with patch("core.comic_pages.rarfile.RarFile", return_value=self._Rar(raises=True)), \
+                patch("core.comic_pages._extract_single_rar_entry", return_value=self.JPEG):
             assert _page(client, cbr, 0).data == self.JPEG
 
     def test_no_tool_can_read_it_answers_with_the_error_image(self, client, cbr):
-        with patch("routes.reading.rarfile.RarFile", return_value=self._Rar(raises=True)), \
-                patch("routes.reading._extract_single_rar_entry", return_value=None):
+        with patch("core.comic_pages.rarfile.RarFile", return_value=self._Rar(raises=True)), \
+                patch("core.comic_pages._extract_single_rar_entry", return_value=None):
             assert _is_error_image(_page(client, cbr, 0))
 
 

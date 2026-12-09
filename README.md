@@ -222,11 +222,11 @@ Yes. CLU operates directly on the files on disk, so anything you fix or tag in C
 
 Yes. CLU supports multiple accounts across three roles — Reader, Clerk and Store Owner — with per-library and per-folder access grants. Reading history, favorites and reading lists are kept separate per user. A single-user install where no password has been set requires no login, and anyone who can reach it is the owner.
 
-**A password means login.** If you set an owner password, CLU asks for it, even when yours is the only account. OPDS reading apps then need your username and password, and `/api/v1` clients need an API token (My Account → API Tokens). Forgot the owner password? See [Multi-User Accounts & Permissions](FEATURES.md#multi-user-accounts--permissions) for the recovery steps.
+**A password means login.** If you set an owner password, CLU asks for it, even when yours is the only account. OPDS reading apps then need your username and password or an API token, and `/api/v1` clients need an API token (My Account → API Tokens). Forgot the owner password? See [Multi-User Accounts & Permissions](FEATURES.md#multi-user-accounts--permissions) for the recovery steps.
 
 ### Is there a mobile app or OPDS support?
 
-CLU serves OPDS feeds that work with standard comic reader apps, and exposes a token-authenticated `/api/v1` for companion apps, documented in-app at `/api/v1/docs`.
+CLU serves OPDS feeds that work with standard comic reader apps, including page streaming (OPDS-PSE) so an app can open an issue without downloading the whole file. It also exposes a token-authenticated `/api/v1` for companion apps, documented in-app at `/api/v1/docs`.
 
 ### Can I read comics directly in CLU?
 

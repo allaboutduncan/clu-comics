@@ -39,10 +39,18 @@ from core.database import (
     metadata_browse,
     save_reading_position,
 )
+from core.issue_lookup import (
+    authorized_file_row as _authorized_file_row,
+    grants_apply as _grants_apply,
+    id_for_path as _id_for_path,
+    note_page_count,
+    progress_map_for_paths as _progress_map_for_paths,
+)
+from core import comic_pages
 from core.path_access import grant_level_filter, resolve_served_path
 from core.reading_sessions import note_reading_activity
 from core.version import __version__
-from helpers import create_thumbnail_streaming, serve_comic_file
+from helpers import create_thumbnail_streaming, describe_archive_error, serve_comic_file
 
 
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -115,67 +123,6 @@ def _require_api_token():
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _file_row_by_id(file_id):
-    conn = get_db_connection()
-    if not conn:
-        return None
-    try:
-        c = conn.cursor()
-        c.execute(
-            """
-            SELECT id, name, path, size, modified_at, has_comicinfo,
-                   ci_title, ci_series, ci_number, ci_count, ci_volume,
-                   ci_year, ci_writer, ci_penciller, ci_inker, ci_colorist,
-                   ci_letterer, ci_coverartist, ci_publisher, ci_genre,
-                   ci_characters
-            FROM file_index
-            WHERE id = ?
-            """,
-            (file_id,),
-        )
-        row = c.fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
-
-
-def _authorized_file_row(file_id):
-    """Fetch a file_index row by id, but only if the token's user may access
-    the library it lives in.
-
-    Owner and legacy-global-token requests (``g.current_user`` is the owner or
-    None) see everything; a per-user reader/clerk token is scoped to its granted
-    libraries. Returns None (→ 404) when forbidden, so file existence isn't
-    leaked across libraries.
-    """
-    row = _file_row_by_id(file_id)
-    if not row:
-        return None
-    if _grants_apply():
-        # Containment on the realpath plus a 'full' grant on both the indexed
-        # path and where it really points, so a symlinked comic inside a
-        # granted folder cannot serve a file from an ungranted one.
-        _served, refusal = resolve_served_path(row["path"], mode="full")
-        if refusal:
-            return None
-    return row
-
-
-def _grants_apply():
-    """True when folder grants restrict the token user.
-
-    False for the owner, the legacy global token (which maps to the owner) and
-    single-user installs, which see everything as before.
-    """
-    from flask import g
-    from core.auth import is_login_required
-
-    if not is_login_required():
-        return False
-    user = getattr(g, "current_user", None)
-    return not (user and user.get("role") == "owner")
 
 
 def _folder_scope_prefixes():
@@ -704,51 +651,6 @@ def list_issues():
     )
 
 
-def _progress_map_for_paths(paths):
-    """Map path -> progress for the *current* user.
-
-    Must stay user-scoped: reading_positions is keyed (user_id, comic_path), so
-    without the user_id predicate a listing would surface whichever user's row
-    SQLite happened to return first.
-    """
-    if not paths:
-        return {}
-    conn = get_db_connection()
-    if not conn:
-        return {}
-    try:
-        placeholders = ",".join(["?"] * len(paths))
-        c = conn.cursor()
-        c.execute(
-            f"SELECT comic_path, page_number, total_pages "
-            f"FROM reading_positions "
-            f"WHERE user_id = ? AND comic_path IN ({placeholders})",
-            [current_user_id()] + list(paths),
-        )
-        return {
-            row["comic_path"]: {
-                "page_number": row["page_number"],
-                "total_pages": row["total_pages"],
-            }
-            for row in c.fetchall()
-        }
-    finally:
-        conn.close()
-
-
-def _id_for_path(path):
-    conn = get_db_connection()
-    if not conn:
-        return None
-    try:
-        c = conn.cursor()
-        c.execute("SELECT id FROM file_index WHERE path = ?", (path,))
-        row = c.fetchone()
-        return row["id"] if row else None
-    finally:
-        conn.close()
-
-
 # ---------------------------------------------------------------------------
 # Dashboard lists — Favorites / Want-to-Read / Recently-Added
 # ---------------------------------------------------------------------------
@@ -907,35 +809,27 @@ def get_issue_cover(file_id):
         max_size = 400
     max_size = max(64, min(2000, max_size))
 
-    # Extract first image from CBZ for cover. For CBR/PDF/EPUB we fall back
-    # to a 404 — those rarely live as primary library files and the helper
-    # handles only direct image paths in the streaming thumbnail call.
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext != ".cbz" and ext != ".zip":
+    # The cover is page 0 of the shared page listing, so it is the same image
+    # the reader and the page endpoints call the first page.
+    try:
+        data, mimetype = comic_pages.read_page(file_path, 0)
+    except (comic_pages.UnsupportedFormat, comic_pages.PageOutOfRange,
+            comic_pages.PageUnreadable):
         return jsonify({"error": "cover_unavailable"}), 404
+    except Exception as e:
+        app_logger.error(f"cover extraction failed for {file_path}: {describe_archive_error(e)}")
+        return jsonify({"error": "cover_failed"}), 500
 
     try:
-        import zipfile
-        with zipfile.ZipFile(file_path) as zf:
-            image_names = [
-                n for n in zf.namelist()
-                if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
-                and not n.startswith("__MACOSX")
-            ]
-            if not image_names:
-                return jsonify({"error": "cover_unavailable"}), 404
-            image_names.sort()
-            with zf.open(image_names[0]) as img_fp:
-                from PIL import Image
-                import io
-                img = Image.open(img_fp)
-                img.thumbnail((max_size, max_size), Image.LANCZOS)
-                buf = io.BytesIO()
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.save(buf, format="JPEG", quality=85, optimize=True)
-                buf.seek(0)
-                return Response(buf.getvalue(), mimetype="image/jpeg")
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(data)) as img:
+            img.thumbnail((max_size, max_size), Image.LANCZOS)
+            buf = io.BytesIO()
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            img.save(buf, format="JPEG", quality=85, optimize=True)
+            return Response(buf.getvalue(), mimetype="image/jpeg")
     except Exception as e:
         app_logger.error(f"cover extraction failed for {file_path}: {e}")
         return jsonify({"error": "cover_failed"}), 500
@@ -951,6 +845,64 @@ def download_issue(file_id):
         range_header=request.headers.get("Range"),
         as_attachment=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Pages -- read an issue one page at a time instead of downloading the file
+# ---------------------------------------------------------------------------
+
+
+def _page_error(exc, file_path):
+    """The JSON error for a page request that failed, by exception type."""
+    if isinstance(exc, comic_pages.UnsupportedFormat):
+        return jsonify({"error": "pages_unavailable"}), 404
+    if isinstance(exc, comic_pages.PageOutOfRange):
+        return jsonify({"error": "page_not_found"}), 404
+    if isinstance(exc, comic_pages.PageUnreadable):
+        return jsonify({"error": "page_unreadable"}), 500
+    app_logger.warning(
+        f"Cannot read pages of {file_path}: {describe_archive_error(exc)}"
+    )
+    return jsonify({"error": "archive_unreadable"}), 500
+
+
+@api_v1_bp.route("/issue/<int:file_id>/pages", methods=["GET"])
+def list_issue_pages(file_id):
+    """Page count and the byte size of each page, in reading order."""
+    row = _authorized_file_row(file_id)
+    if not row or not os.path.exists(row["path"]):
+        return jsonify({"error": "not_found"}), 404
+    try:
+        entries = comic_pages.page_entries(row["path"])
+    except Exception as e:
+        return _page_error(e, row["path"])
+    note_page_count(row, len(entries))
+    return jsonify({
+        "id": row["id"],
+        "count": len(entries),
+        "pages": [
+            {"index": e["index"], "name": os.path.basename(e["name"]), "size": e["size"]}
+            for e in entries
+        ],
+    })
+
+
+@api_v1_bp.route("/issue/<int:file_id>/page/<int:page_num>", methods=["GET"])
+def get_issue_page(file_id, page_num):
+    """One page image (zero-based). ``?max_width=`` shrinks a wider page."""
+    row = _authorized_file_row(file_id)
+    if not row or not os.path.exists(row["path"]):
+        return jsonify({"error": "not_found"}), 404
+    try:
+        data, mimetype = comic_pages.read_page(row["path"], page_num)
+    except Exception as e:
+        return _page_error(e, row["path"])
+    data, mimetype = comic_pages.fit_page(
+        data, mimetype, max_width=comic_pages.clamp_width(request.args.get("max_width"))
+    )
+    resp = Response(data, mimetype=mimetype)
+    resp.headers["Cache-Control"] = f"private, max-age={comic_pages.PAGE_MAX_AGE}"
+    return resp
 
 
 # ---------------------------------------------------------------------------
