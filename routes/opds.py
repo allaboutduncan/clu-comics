@@ -21,6 +21,13 @@ Things that look arbitrary and are not:
   uses, so page N of the stream is page N of the reader. The stream's page
   number is zero-based and ``pse:lastRead`` is one-based: that is the OPDS-PSE
   1.2 spec, and one-based is also how CLU stores a reading position.
+- **Feeds are paged** (``OPDS_PAGE_SIZE`` entries, ``?page=`` from 1, with
+  ``rel="next"``/``"previous"`` links). A folder of a thousand issues used to
+  be one feed. Paging also bounds the page counting: only the files on the
+  page being served are counted.
+- **Search is the metadata browser's search** (``metadata_browse``): it matches
+  the file name, the series and the title, and applies folder grants in SQL, so
+  a result is never dropped after the page was cut.
 - **Fetching a page records nothing.** Reader apps fetch pages ahead of the one
   on screen, so a fetch is not evidence of reading. The feed reports the saved
   position (``pse:lastRead``); it is written only by CLU's reader and
@@ -180,6 +187,14 @@ PSE_IMAGE_TYPES = frozenset({'image/jpeg', 'image/png', 'image/gif'})
 # count yet. Files past the budget are listed without a stream link this time
 # and counted on a later request.
 PAGE_COUNT_BUDGET_SECONDS = 8
+
+# Entries per feed page.
+OPDS_PAGE_SIZE = 100
+
+# The shortest search worth running, as on the web UI's file search.
+MIN_SEARCH_LENGTH = 2
+
+OPENSEARCH_MIME = 'application/opensearchdescription+xml'
 
 
 def generate_feed_id(path):
@@ -354,10 +369,52 @@ def _file_entries(files):
     return entries
 
 
-def _feed_response(entries, **context):
+def _page_arg():
+    """The requested feed page, from 1. Anything unusable is page 1."""
+    try:
+        return max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _page_slice(items, page):
+    """The slice of *items* that is feed page *page*."""
+    start = (page - 1) * OPDS_PAGE_SIZE
+    return items[start:start + OPDS_PAGE_SIZE]
+
+
+def _paging(total, page, endpoint, **args):
+    """Template context for a paged feed: totals and the neighbouring pages.
+
+    Page 1 carries no ``page`` argument, so the first page of a feed has one
+    URL whether or not it was reached through a link.
+    """
+    def url(number):
+        extra = dict(args)
+        if number > 1:
+            extra['page'] = number
+        return url_for(endpoint, _external=True, **extra)
+
+    last = max(1, -(-total // OPDS_PAGE_SIZE))
+    return {
+        'total': total,
+        'per_page': OPDS_PAGE_SIZE,
+        'start_index': (page - 1) * OPDS_PAGE_SIZE + 1,
+        'self_url': url(page),
+        'first_url': url(1) if page > 1 else None,
+        'previous_url': url(page - 1) if page > 1 else None,
+        'next_url': url(page + 1) if page < last else None,
+    }
+
+
+def _feed_response(entries, paging=None, **context):
     """Render a feed, typed by what it lists."""
     has_files = any(e['type'] == 'acquisition' for e in entries)
-    xml = render_template('opds_feed.xml', entries=entries, **context)
+    if paging:
+        context['self_url'] = paging['self_url']
+    xml = render_template(
+        'opds_feed.xml', entries=entries, paging=paging,
+        search_url=url_for('opds.opensearch', _external=True), **context)
     return Response(xml, mimetype=OPDS_ACQUISITION_MIME if has_files else OPDS_MIME)
 
 
@@ -383,18 +440,15 @@ def root():
         }
     ]
 
-    xml = render_template(
-        'opds_feed.xml',
+    return _feed_response(
+        entries,
         feed_id=generate_feed_id('/opds'),
         feed_title='Comic Library',
         updated=get_timestamp(),
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.root', _external=True),
         parent_url=None,
-        entries=entries
     )
-
-    return Response(xml, mimetype=OPDS_MIME)
 
 
 @opds_bp.route('/browse')
@@ -418,17 +472,15 @@ def browse():
             if os.path.exists(lib['path']):
                 entries.append(_folder_entry(lib['path'], lib['name']))
 
-        xml = render_template(
-            'opds_feed.xml',
+        return _feed_response(
+            entries,
             feed_id=generate_feed_id('/opds/browse'),
             feed_title='Libraries',
             updated=get_timestamp(),
             start_url=url_for('opds.root', _external=True),
             self_url=url_for('opds.browse', _external=True),
             parent_url=url_for('opds.root', _external=True),
-            entries=entries
         )
-        return Response(xml, mimetype=OPDS_MIME)
 
     # Security check - ensure path is within any configured library
     if not is_valid_library_path(current_path):
@@ -450,8 +502,13 @@ def browse():
     directories = filter_paths_for_user(_opds_user, directories, key='path', allow_traverse=True)
     files = filter_paths_for_user(_opds_user, files, key='path')
 
-    entries = [_folder_entry(d['path'], d['name']) for d in directories]
-    entries.extend(_file_entries(files))
+    # Folders first, then files, cut to one page before anything is looked
+    # up: ids, page counts and positions are resolved for this page only.
+    page = _page_arg()
+    listed = [('dir', d) for d in directories] + [('file', f) for f in files]
+    shown = _page_slice(listed, page)
+    entries = [_folder_entry(d['path'], d['name']) for kind, d in shown if kind == 'dir']
+    entries.extend(_file_entries([f for kind, f in shown if kind == 'file']))
 
     # Determine parent URL - check if we're at a library root
     parent_url = None
@@ -476,6 +533,7 @@ def browse():
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.browse', path=current_path, _external=True),
         parent_url=parent_url,
+        paging=_paging(len(listed), page, 'opds.browse', path=current_path),
     )
 
 
@@ -497,6 +555,12 @@ def to_read():
     files = [i for i in items if i.get('type', 'file') != 'folder']
     folders = filter_paths_for_user(user, folders, key='path', allow_traverse=True)
     files = filter_paths_for_user(user, files, key='path')
+
+    page = _page_arg()
+    total = len(folders) + len(files)
+    shown = _page_slice(folders + files, page)
+    folders = [i for i in shown if i.get('type', 'file') == 'folder']
+    files = [i for i in shown if i.get('type', 'file') != 'folder']
 
     entries = []
     for item in folders:
@@ -529,7 +593,66 @@ def to_read():
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.to_read', _external=True),
         parent_url=url_for('opds.root', _external=True),
+        paging=_paging(total, page, 'opds.to_read'),
     )
+
+
+# ---------------------------------------------------------------------------
+# Search (OpenSearch)
+# ---------------------------------------------------------------------------
+
+
+@opds_bp.route('/opensearch.xml')
+def opensearch():
+    """The OpenSearch description every feed links to with ``rel="search"``."""
+    # Appended, not passed to url_for, which would percent-encode the braces.
+    template = url_for('opds.search', _external=True) + '?q={searchTerms}'
+    xml = render_template('opds_opensearch.xml', template_url=template)
+    return Response(xml, mimetype=OPENSEARCH_MIME)
+
+
+@opds_bp.route('/search')
+def search():
+    """Issues whose file name, series or title contains ``q``."""
+    from flask import g
+    from core.auth import accessible_folder_prefixes
+    from core.database import metadata_browse
+
+    query = (request.args.get('q') or '').strip()
+    page = _page_arg()
+    items, total = [], 0
+    if len(query) >= MIN_SEARCH_LENGTH:
+        result = metadata_browse(
+            'issue', {'search': query},
+            offset=(page - 1) * OPDS_PAGE_SIZE, limit=OPDS_PAGE_SIZE,
+            allowed_prefixes=accessible_folder_prefixes(getattr(g, 'current_user', None)),
+        )
+        items, total = result.get('items') or [], result.get('total') or 0
+
+    listed = []
+    for item in items:
+        path = item.get('path') or ''
+        ext = os.path.splitext(path)[1].lower()
+        listed.append({
+            'name': item.get('name') or os.path.basename(path),
+            'path': path,
+            'size': item.get('size'),
+            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
+        })
+
+    xml_context = dict(
+        feed_id=generate_feed_id('/opds/search?q=' + query),
+        feed_title=f'Search: {query}' if query else 'Search',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.search', q=query, _external=True),
+        parent_url=url_for('opds.root', _external=True),
+        paging=_paging(total, page, 'opds.search', q=query),
+    )
+    response = _feed_response(_file_entries(listed), **xml_context)
+    # A result feed lists files even when it is empty.
+    response.mimetype = OPDS_ACQUISITION_MIME
+    return response
 
 
 # ---------------------------------------------------------------------------

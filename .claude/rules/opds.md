@@ -58,6 +58,18 @@ Things that look arbitrary and are not:
   route that lists an archive's pages corrects it (`note_page_count`), and the
   stream always validates against the real listing, so a stale count costs one
   404 and never a wrong page.
+- **Feeds are paged** (`OPDS_PAGE_SIZE`, `?page=` from 1, `rel="next"` /
+  `"previous"` / `"first"`, plus the `opensearch:` totals). The list is cut to
+  one page *before* ids, page counts and positions are looked up, so paging is
+  also what bounds the archive opens of a first listing. Page 1 carries no
+  `page` argument, so it has one URL. A page past the end is an empty feed.
+- **Search is the metadata browser's search** (`metadata_browse(axis='issue',
+  filters={'search': q})`): file name, series and title, with folder grants
+  applied in SQL, so nothing is dropped after the page is cut and the total is
+  the user's own. It therefore lists `.cbz`/`.cbr` only, like that browser. A
+  query under `MIN_SEARCH_LENGTH` is an empty feed, not an error. Every feed
+  links to `/opds/opensearch.xml`; its `{searchTerms}` placeholder is appended
+  after `url_for` for the same reason as the stream's.
 - **The to-read feed applies folder grants.** A list can name something the
   user has since lost access to, and its name is not shown either. A library
   grant with no folder picks grants nothing.
@@ -89,6 +101,6 @@ API's cover sorted differently from the reader.
 - `core/thumbnail_cache.py` still picks its cover with its own lexical sort.
   Changing it would change covers already cached on every install; leave it.
 
-Tests: `tests/routes/test_opds_streaming.py`, `tests/unit/test_comic_pages.py`,
+Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`, `tests/unit/test_comic_pages.py`,
 `tests/routes/test_reader_page_routes.py`, `TestPages` in
 `tests/routes/test_api_v1.py`.
