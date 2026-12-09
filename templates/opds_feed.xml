@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:opds="http://opds-spec.org/2010/catalog"
-      xmlns:dcterms="http://purl.org/dc/terms/">
+      xmlns:dcterms="http://purl.org/dc/terms/"
+      xmlns:pse="http://vaemendis.net/opds-pse/ns">
   <id>{{ feed_id }}</id>
   <title>{{ feed_title }}</title>
   <updated>{{ updated }}</updated>
@@ -24,11 +25,17 @@
     {% if entry.type == 'navigation' %}
     <link rel="subsection" href="{{ entry.href }}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
     {% else %}
+    {% if entry.download_url %}
     <link rel="http://opds-spec.org/acquisition" href="{{ entry.download_url }}" type="{{ entry.mime_type }}"{% if entry.size %} length="{{ entry.size }}"{% endif %}/>
+    {% endif %}
+    {% if entry.stream_url %}
+    <link rel="http://vaemendis.net/opds-pse/stream" type="image/jpeg" href="{{ entry.stream_url }}" pse:count="{{ entry.page_count }}"{% if entry.last_read %} pse:lastRead="{{ entry.last_read }}"{% endif %}{% if entry.last_read and entry.last_read_date %} pse:lastReadDate="{{ entry.last_read_date }}"{% endif %}/>
+    <link rel="http://opds-spec.org/image" href="{{ entry.image_url }}" type="image/jpeg"/>
+    {% endif %}
     {% endif %}
 
     {% if entry.thumbnail_url %}
-    <link rel="http://opds-spec.org/image/thumbnail" href="{{ entry.thumbnail_url }}" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="{{ entry.thumbnail_url }}" type="{{ entry.thumbnail_type or 'image/jpeg' }}"/>
     {% endif %}
   </entry>
   {% endfor %}

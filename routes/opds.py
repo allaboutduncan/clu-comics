@@ -1,18 +1,47 @@
 """
 OPDS Feed Blueprint
 
-Provides OPDS (Open Publication Distribution System) catalog feeds for browsing
-and downloading comics from OPDS-compatible readers like Panels, Chunky, etc.
+Provides OPDS (Open Publication Distribution System) catalog feeds for browsing,
+downloading and page-streaming comics from OPDS-compatible readers like Panels,
+Chunky, etc.
+
+Things that look arbitrary and are not:
+
+- **Every link in a feed points back under ``/opds``.** A reader app sends its
+  Basic or Bearer credential and holds no session, and ``/opds`` is the only
+  prefix whose requests are authenticated that way (``_opds_auth``). Feeds used
+  to link to ``/api/download`` and ``/api/thumbnail``, which sit behind the
+  session login gate, so with login required an app could browse but every
+  download and cover was refused.
+- **Files are addressed by ``file_index.id``, never by path**, and resolved
+  through ``core.issue_lookup.authorized_file_row``: a forbidden id is a 404,
+  the same as an unknown one. A file on disk that is not indexed yet is listed
+  by title with no links; it gains them once the index has it.
+- **Pages are numbered by ``core.comic_pages``**, the same owner the web reader
+  uses, so page N of the stream is page N of the reader. The stream's page
+  number is zero-based and ``pse:lastRead`` is one-based: that is the OPDS-PSE
+  1.2 spec, and one-based is also how CLU stores a reading position.
+- **Fetching a page records nothing.** Reader apps fetch pages ahead of the one
+  on screen, so a fetch is not evidence of reading. The feed reports the saved
+  position (``pse:lastRead``); it is written only by CLU's reader and
+  ``PUT /api/v1/progress``.
 """
 
 from flask import Blueprint, render_template, request, url_for, Response
+from core import comic_pages
 from core.database import get_to_read_items, get_libraries
 from core.app_logging import app_logger
-from core.auth_throttle import SCOPE_OPDS, client_address, throttle as auth_throttle
+from core.auth_throttle import (
+    SCOPE_OPDS, SCOPE_TOKEN, client_address, throttle as auth_throttle,
+    token_account_key,
+)
+from core.issue_lookup import (
+    authorized_file_row, fill_page_counts, note_page_count,
+    progress_map_for_paths, rows_for_paths,
+)
 import os
 import hashlib
-from datetime import datetime
-from urllib.parse import quote
+from datetime import datetime, timezone
 
 opds_bp = Blueprint('opds', __name__, url_prefix='/opds')
 
@@ -44,15 +73,40 @@ def _opds_auth():
 
     In implicit-owner mode (no account has a password) no auth is required and
     the request runs as the owner — unchanged behaviour. Once login is required
-    (any password, even on the only account), OPDS requires HTTP Basic Auth
-    validated against the users table.
+    (any password, even on the only account), OPDS requires a credential:
+    either HTTP Basic Auth validated against the users table, or the per-user
+    ``Authorization: Bearer <token>`` the token API accepts, so an app never
+    has to store the account password.
     """
     from flask import g
-    from core.auth import is_login_required
-    from core.database import get_owner_user, update_last_login, verify_password
+    from core.auth import (
+        bearer_token_from_header, is_login_required, user_for_bearer_token,
+    )
+    from core.database import (
+        get_api_token_digest, get_owner_user, update_last_login, verify_password,
+    )
 
     if not is_login_required():
         g.current_user = get_owner_user()
+        return None
+
+    presented = bearer_token_from_header(request.headers.get("Authorization", ""))
+    if presented is not None:
+        # Same checks, same throttle scope and key as /api/v1: a token guessed
+        # here counts against the token, not against an account name.
+        address = client_address()
+        token_key = token_account_key(presented)
+        wait = auth_throttle.retry_after(SCOPE_TOKEN, address, token_key)
+        if wait:
+            return _opds_throttled(wait)
+        matched, user = user_for_bearer_token(
+            presented, legacy_digest=get_api_token_digest())
+        if not matched:
+            auth_throttle.record_failure(SCOPE_TOKEN, address, token_key)
+            return _opds_unauthorized()
+        auth_throttle.record_success(SCOPE_TOKEN, address, token_key)
+        # The legacy global token is the Store Owner.
+        g.current_user = user or get_owner_user()
         return None
 
     auth = request.authorization
@@ -113,8 +167,19 @@ COMIC_EXTENSIONS = {'.cbz', '.cbr', '.pdf', '.epub'}
 # Extensions to exclude from listing
 EXCLUDED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.html', '.css', '.ds_store', 'cvinfo', '.json', '.db', '.xml'}
 
-# OPDS MIME type
+# OPDS MIME types. A feed that lists files is an acquisition feed; one that
+# only leads to other feeds is a navigation feed.
 OPDS_MIME = 'application/atom+xml;profile=opds-catalog;kind=navigation'
+OPDS_ACQUISITION_MIME = 'application/atom+xml;profile=opds-catalog;kind=acquisition'
+
+# OPDS-PSE 1.2 allows a streamed page to be one of these three types only; any
+# other page (WebP, BMP) is re-encoded as JPEG on the way out.
+PSE_IMAGE_TYPES = frozenset({'image/jpeg', 'image/png', 'image/gif'})
+
+# The most time one feed spends counting pages for files that have no stored
+# count yet. Files past the budget are listed without a stream link this time
+# and counted on a later request.
+PAGE_COUNT_BUDGET_SECONDS = 8
 
 
 def generate_feed_id(path):
@@ -125,7 +190,24 @@ def generate_feed_id(path):
 
 def get_timestamp():
     """Get current timestamp in ISO 8601 format."""
-    return datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def atom_date(value):
+    """A stored timestamp as an Atom (RFC 3339) date, or None.
+
+    SQLite's ``CURRENT_TIMESTAMP`` is ``YYYY-MM-DD HH:MM:SS`` in UTC.
+    """
+    if not value:
+        return None
+    text = str(value).strip()
+    if 'T' in text:
+        return text if text.endswith('Z') or '+' in text[10:] else text + 'Z'
+    try:
+        parsed = datetime.strptime(text[:19], '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return None
+    return parsed.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def get_directory_listing_for_opds(path):
@@ -171,17 +253,112 @@ def get_directory_listing_for_opds(path):
     return directories, files
 
 
-def folder_thumbnail_url(folder_path):
-    """Absolute URL for a folder's cover art, or None when it has none.
+def folder_thumbnail_link(folder_path):
+    """``(url, mimetype)`` for a folder's cover art, or ``(None, None)``.
 
     Goes through ``core.folder_art`` like the web grid: cached art first
     (#720), a legacy ``folder.*`` on disk otherwise, and every extension the
-    grid accepts -- this used to probe its own narrower list and missed
-    ``.gif`` and ``.webp``.
+    grid accepts. The URL names the folder and the kind, never a file, and is
+    served by this blueprint so the reader's own credential reaches it.
     """
     from core import folder_art
 
-    return folder_art.art_url(folder_path, 'folder', external=True)
+    record = folder_art.find_art(folder_path, 'folder')
+    if not record:
+        return None, None
+    url = url_for(
+        'opds.folder_art',
+        folder=folder_path,
+        kind='folder',
+        v=int(record.get('updated_at') or 0),
+        _external=True,
+    )
+    ext = os.path.splitext(record.get('path') or '')[1].lower()
+    return url, folder_art.MIME_TYPES.get(ext, 'image/jpeg')
+
+
+def folder_thumbnail_url(folder_path):
+    """Absolute URL for a folder's cover art, or None when it has none."""
+    return folder_thumbnail_link(folder_path)[0]
+
+
+def _folder_entry(path, title, updated=None):
+    thumbnail_url, thumbnail_type = folder_thumbnail_link(path)
+    return {
+        'id': generate_feed_id(path),
+        'title': title,
+        'updated': updated or get_timestamp(),
+        'type': 'navigation',
+        'href': url_for('opds.browse', path=path, _external=True),
+        'thumbnail_url': thumbnail_url,
+        'thumbnail_type': thumbnail_type,
+    }
+
+
+def _file_entries(files):
+    """Feed entries for a list of ``{'name', 'path', 'size', 'mime_type'}``.
+
+    Ids, page counts and the user's reading positions are each one batched
+    lookup for the whole list. A file the index does not hold yet has no id to
+    link to and is listed by title only.
+    """
+    import time
+    from core.thumbnail_cache import can_thumbnail
+
+    paths = [f['path'] for f in files]
+    indexed = rows_for_paths(paths)
+    rows = [
+        {'id': row['id'], 'path': path, 'page_count': row['page_count']}
+        for path, row in indexed.items()
+    ]
+    fill_page_counts(rows, deadline=time.monotonic() + PAGE_COUNT_BUDGET_SECONDS)
+    page_counts = {row['path']: row['page_count'] for row in rows}
+    progress = progress_map_for_paths(paths)
+
+    entries = []
+    for file_info in files:
+        path = file_info['path']
+        entry = {
+            'id': generate_feed_id(path),
+            'title': file_info['name'],
+            'updated': file_info.get('updated') or get_timestamp(),
+            'type': 'acquisition',
+            'mime_type': file_info['mime_type'],
+            'size': file_info.get('size'),
+        }
+        row = indexed.get(path)
+        if row is None:
+            entries.append(entry)
+            continue
+
+        file_id = row['id']
+        entry['download_url'] = url_for('opds.download', file_id=file_id, _external=True)
+        if can_thumbnail(path):
+            entry['thumbnail_url'] = url_for('opds.cover', file_id=file_id, _external=True)
+            entry['thumbnail_type'] = 'image/jpeg'
+
+        count = page_counts.get(path)
+        if count:
+            stream = url_for('opds.stream', file_id=file_id, _external=True)
+            # The placeholders are appended, not passed to url_for, which
+            # would percent-encode the braces the reader has to find.
+            entry['stream_url'] = stream + '?page={pageNumber}&width={maxWidth}'
+            entry['image_url'] = stream + '?page=0'
+            entry['page_count'] = count
+            position = progress.get(path)
+            if position and position.get('page_number'):
+                # One-based in both the spec and reading_positions.
+                entry['last_read'] = max(1, min(count, int(position['page_number'])))
+                entry['last_read_date'] = atom_date(position.get('updated_at'))
+        entries.append(entry)
+    return entries
+
+
+def _feed_response(entries, **context):
+    """Render a feed, typed by what it lists."""
+    has_files = any(e['type'] == 'acquisition' for e in entries)
+    xml = render_template('opds_feed.xml', entries=entries, **context)
+    return Response(xml, mimetype=OPDS_ACQUISITION_MIME if has_files else OPDS_MIME)
 
 
 @opds_bp.route('/')
@@ -239,16 +416,7 @@ def browse():
             if allowed is not None and lib['id'] not in allowed:
                 continue  # library not granted to this user
             if os.path.exists(lib['path']):
-                thumbnail_url = folder_thumbnail_url(lib['path'])
-
-                entries.append({
-                    'id': generate_feed_id(lib['path']),
-                    'title': lib['name'],
-                    'updated': get_timestamp(),
-                    'type': 'navigation',
-                    'href': url_for('opds.browse', path=lib['path'], _external=True),
-                    'thumbnail_url': thumbnail_url
-                })
+                entries.append(_folder_entry(lib['path'], lib['name']))
 
         xml = render_template(
             'opds_feed.xml',
@@ -282,35 +450,8 @@ def browse():
     directories = filter_paths_for_user(_opds_user, directories, key='path', allow_traverse=True)
     files = filter_paths_for_user(_opds_user, files, key='path')
 
-    entries = []
-
-    # Add directories as navigation entries
-    for dir_info in directories:
-        thumbnail_url = folder_thumbnail_url(dir_info['path'])
-
-        entries.append({
-            'id': generate_feed_id(dir_info['path']),
-            'title': dir_info['name'],
-            'updated': get_timestamp(),
-            'type': 'navigation',
-            'href': url_for('opds.browse', path=dir_info['path'], _external=True),
-            'thumbnail_url': thumbnail_url
-        })
-
-    # Add files as acquisition entries
-    for file_info in files:
-        thumbnail_url = url_for('get_thumbnail', path=file_info['path'], _external=True)
-
-        entries.append({
-            'id': generate_feed_id(file_info['path']),
-            'title': file_info['name'],
-            'updated': get_timestamp(),
-            'type': 'acquisition',
-            'download_url': url_for('download_file', path=file_info['path'], _external=True),
-            'mime_type': file_info['mime_type'],
-            'size': file_info['size'],
-            'thumbnail_url': thumbnail_url
-        })
+    entries = [_folder_entry(d['path'], d['name']) for d in directories]
+    entries.extend(_file_entries(files))
 
     # Determine parent URL - check if we're at a library root
     parent_url = None
@@ -327,18 +468,15 @@ def browse():
     # Feed title is the folder name or library name for root
     feed_title = os.path.basename(current_path) or 'Library'
 
-    xml = render_template(
-        'opds_feed.xml',
+    return _feed_response(
+        entries,
         feed_id=generate_feed_id(current_path),
         feed_title=feed_title,
         updated=get_timestamp(),
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.browse', path=current_path, _external=True),
         parent_url=parent_url,
-        entries=entries
     )
-
-    return Response(xml, mimetype=OPDS_MIME)
 
 
 @opds_bp.route('/to-read')
@@ -350,60 +488,164 @@ def to_read():
         app_logger.error(f"Error getting to-read items: {e}")
         items = []
 
+    # A to-read list can name something the user has since lost access to;
+    # its name is not shown either.
+    from flask import g
+    from core.auth import filter_paths_for_user
+    user = getattr(g, 'current_user', None)
+    folders = [i for i in items if i.get('type', 'file') == 'folder']
+    files = [i for i in items if i.get('type', 'file') != 'folder']
+    folders = filter_paths_for_user(user, folders, key='path', allow_traverse=True)
+    files = filter_paths_for_user(user, files, key='path')
+
     entries = []
-
-    for item in items:
+    for item in folders:
         item_path = item.get('path', '')
-        item_type = item.get('type', 'file')
-        item_name = os.path.basename(item_path)
+        entries.append(_folder_entry(
+            item_path, os.path.basename(item_path), atom_date(item.get('created_at'))))
 
-        if item_type == 'folder':
-            # Folder - navigation entry
-            thumb_path = check_folder_thumbnail(item_path)
-            thumbnail_url = None
-            if thumb_path:
-                thumbnail_url = url_for('collection.serve_folder_thumbnail', path=thumb_path, _external=True)
+    listed = []
+    for item in files:
+        item_path = item.get('path', '')
+        ext = os.path.splitext(item_path)[1].lower()
+        try:
+            size = os.path.getsize(item_path)
+        except (OSError, IOError):
+            size = 0
+        listed.append({
+            'name': os.path.basename(item_path),
+            'path': item_path,
+            'size': size,
+            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
+            'updated': atom_date(item.get('created_at')),
+        })
+    entries.extend(_file_entries(listed))
 
-            entries.append({
-                'id': generate_feed_id(item_path),
-                'title': item_name,
-                'updated': item.get('created_at', get_timestamp()),
-                'type': 'navigation',
-                'href': url_for('opds.browse', path=item_path, _external=True),
-                'thumbnail_url': thumbnail_url
-            })
-        else:
-            # File - acquisition entry
-            ext = os.path.splitext(item_path)[1].lower()
-            mime_type = COMIC_MIME_TYPES.get(ext, 'application/octet-stream')
-
-            try:
-                size = os.path.getsize(item_path) if os.path.exists(item_path) else 0
-            except (OSError, IOError):
-                size = 0
-
-            thumbnail_url = url_for('get_thumbnail', path=item_path, _external=True)
-
-            entries.append({
-                'id': generate_feed_id(item_path),
-                'title': item_name,
-                'updated': item.get('created_at', get_timestamp()),
-                'type': 'acquisition',
-                'download_url': url_for('download_file', path=item_path, _external=True),
-                'mime_type': mime_type,
-                'size': size,
-                'thumbnail_url': thumbnail_url
-            })
-
-    xml = render_template(
-        'opds_feed.xml',
+    return _feed_response(
+        entries,
         feed_id=generate_feed_id('/opds/to-read'),
         feed_title='Reading List',
         updated=get_timestamp(),
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.to_read', _external=True),
         parent_url=url_for('opds.root', _external=True),
-        entries=entries
     )
 
-    return Response(xml, mimetype=OPDS_MIME)
+
+# ---------------------------------------------------------------------------
+# Files: page stream, download, cover and folder art
+# ---------------------------------------------------------------------------
+# All addressed by file_index.id and all behind _opds_auth, so the credential
+# that fetched the feed also fetches everything the feed links to.
+
+
+def _not_found():
+    return Response("Not found", status=404, mimetype="text/plain")
+
+
+def _served_row(file_id):
+    """The row for an id the requesting user may read and that is on disk."""
+    row = authorized_file_row(file_id)
+    if not row or not os.path.isfile(row['path']):
+        return None
+    return row
+
+
+@opds_bp.route('/stream/<int:file_id>')
+def stream(file_id):
+    """One page of a comic (OPDS-PSE). ``page`` is zero-based; ``width`` is the
+    widest image the reader wants, and a narrower page is sent as it is."""
+    row = _served_row(file_id)
+    if not row:
+        return _not_found()
+
+    try:
+        page = int(request.args.get('page', 0))
+    except (TypeError, ValueError):
+        return Response("Invalid page", status=400, mimetype="text/plain")
+
+    path = row['path']
+    try:
+        data, mimetype = comic_pages.read_page(path, page)
+        note_page_count(row, comic_pages.page_count(path))
+    except (comic_pages.UnsupportedFormat, comic_pages.PageOutOfRange):
+        return _not_found()
+    except comic_pages.PageUnreadable:
+        return Response("Page could not be read", status=500, mimetype="text/plain")
+    except Exception as e:
+        from helpers import describe_archive_error
+        app_logger.warning(
+            f"OPDS stream cannot read page {page} of {path}: {describe_archive_error(e)}")
+        return Response("Archive could not be read", status=500, mimetype="text/plain")
+
+    data, mimetype = comic_pages.fit_page(
+        data, mimetype,
+        max_width=comic_pages.clamp_width(request.args.get('width')),
+        allowed_types=PSE_IMAGE_TYPES,
+    )
+    response = Response(data, mimetype=mimetype)
+    response.headers['Cache-Control'] = f'private, max-age={comic_pages.PAGE_MAX_AGE}'
+    return response
+
+
+@opds_bp.route('/download/<int:file_id>')
+def download(file_id):
+    """The whole file, with Range support."""
+    from helpers import serve_comic_file
+
+    row = _served_row(file_id)
+    if not row:
+        return _not_found()
+    return serve_comic_file(
+        row['path'], range_header=request.headers.get('Range'), as_attachment=True)
+
+
+@opds_bp.route('/cover/<int:file_id>')
+def cover(file_id):
+    """The comic's cached thumbnail, made now if there is none yet.
+
+    ``core.thumbnail_cache`` owns the cache; this only serves from it. A stale
+    or missing thumbnail is regenerated in the request: a reader app shows the
+    image it is given and does not poll a placeholder the way the web grid does.
+    """
+    from flask import send_from_directory
+    from werkzeug.exceptions import NotFound
+    from core import thumbnail_cache
+
+    row = _served_row(file_id)
+    if not row or not thumbnail_cache.can_thumbnail(row['path']):
+        return _not_found()
+
+    path = row['path']
+    cache_path = thumbnail_cache.thumbnail_cache_path(path)
+    if not os.path.exists(cache_path) or thumbnail_cache.is_thumbnail_stale(path, cache_path):
+        thumbnail_cache.regenerate_thumbnail(path, cache_path)
+
+    try:
+        response = send_from_directory(
+            os.path.dirname(cache_path), os.path.basename(cache_path),
+            mimetype='image/jpeg')
+        return thumbnail_cache.apply_cache_hit_headers(response)
+    except (OSError, NotFound):
+        # Unreadable or never produced: nothing to serve.
+        return _not_found()
+
+
+@opds_bp.route('/folder-art', endpoint='folder_art')
+def serve_folder_art():
+    """A folder's cover art, by folder and kind.
+
+    The same body as ``/api/folder-thumbnail?folder=&kind=``, so the
+    confinement (library containment on the realpath, then the user's grant on
+    the folder) cannot drift between the two.
+    """
+    from routes.collection import _serve_folder_art
+
+    folder = request.args.get('folder')
+    if not folder:
+        return _not_found()
+    # Stricter than the shared body, which also admits WATCH, TARGET and the
+    # system temp directory: a feed only ever links to library folders.
+    if not is_valid_library_path(folder):
+        return Response("Access denied", status=403)
+    return _serve_folder_art(folder)

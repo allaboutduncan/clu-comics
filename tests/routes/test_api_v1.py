@@ -310,6 +310,73 @@ class TestDownload:
 
 
 # =============================================================================
+# Page endpoints
+# =============================================================================
+
+
+class TestPages:
+
+    def test_pages_lists_count_and_sizes(self, auth_headers, seeded_file, client):
+        resp = client.get(f"/api/v1/issue/{seeded_file['id']}/pages", headers=auth_headers)
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["id"] == seeded_file["id"]
+        assert body["count"] == 4
+        assert [p["index"] for p in body["pages"]] == [0, 1, 2, 3]
+        assert body["pages"][0]["name"] == "page_000.png"
+        assert all(p["size"] > 0 for p in body["pages"])
+
+    def test_pages_unknown_id_is_404(self, auth_headers, client):
+        assert client.get("/api/v1/issue/999999/pages", headers=auth_headers).status_code == 404
+
+    def test_pages_requires_token(self, with_token, seeded_file, client):
+        assert client.get(f"/api/v1/issue/{seeded_file['id']}/pages").status_code == 401
+
+    def test_page_serves_the_image(self, auth_headers, seeded_file, client):
+        import io
+        import zipfile
+
+        resp = client.get(f"/api/v1/issue/{seeded_file['id']}/page/1", headers=auth_headers)
+        assert resp.status_code == 200
+        assert resp.mimetype == "image/png"
+        with zipfile.ZipFile(seeded_file["path"]) as zf:
+            assert resp.data == zf.read("page_001.png")
+        assert resp.headers["Cache-Control"] == "private, max-age=300"
+
+    def test_page_max_width_shrinks_a_wider_page(self, auth_headers, seeded_file, client):
+        import io
+        from PIL import Image
+
+        resp = client.get(
+            f"/api/v1/issue/{seeded_file['id']}/page/0?max_width=64", headers=auth_headers
+        )
+        assert resp.mimetype == "image/jpeg"
+        assert Image.open(io.BytesIO(resp.data)).size == (64, 96)
+
+    def test_page_max_width_never_enlarges(self, auth_headers, seeded_file, client):
+        resp = client.get(
+            f"/api/v1/issue/{seeded_file['id']}/page/0?max_width=4000", headers=auth_headers
+        )
+        assert resp.mimetype == "image/png"
+
+    def test_page_past_the_end_is_404(self, auth_headers, seeded_file, client):
+        resp = client.get(f"/api/v1/issue/{seeded_file['id']}/page/4", headers=auth_headers)
+        assert resp.status_code == 404
+        assert resp.get_json() == {"error": "page_not_found"}
+
+    def test_page_unknown_id_is_404(self, auth_headers, client):
+        assert client.get("/api/v1/issue/999999/page/0", headers=auth_headers).status_code == 404
+
+    def test_page_requires_token(self, with_token, seeded_file, client):
+        assert client.get(f"/api/v1/issue/{seeded_file['id']}/page/0").status_code == 401
+
+    def test_cover_is_page_zero(self, auth_headers, seeded_file, client):
+        resp = client.get(f"/api/v1/issue/{seeded_file['id']}/cover", headers=auth_headers)
+        assert resp.status_code == 200
+        assert resp.mimetype == "image/jpeg"
+
+
+# =============================================================================
 # Reading-progress endpoints
 # =============================================================================
 

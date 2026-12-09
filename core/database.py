@@ -456,6 +456,15 @@ def _init_db_locked():
             c.execute("ALTER TABLE file_index ADD COLUMN ci_cvid INTEGER")
             app_logger.info("Migrating file_index: adding ci_cvid column")
 
+        # Migration: Add page_count -- how many pages the archive holds, for
+        # the OPDS page-streaming link (pse:count is required on every entry).
+        # NULL = not counted yet. Filled the first time a feed lists the file
+        # (core.issue_lookup.fill_page_counts) and corrected whenever a page
+        # route finds the archive disagrees (note_page_count).
+        if "page_count" not in columns:
+            c.execute("ALTER TABLE file_index ADD COLUMN page_count INTEGER")
+            app_logger.info("Migrating file_index: adding page_count column")
+
         # Create indexes for file_index table
         c.execute("CREATE INDEX IF NOT EXISTS idx_file_index_name ON file_index(name)")
         c.execute(

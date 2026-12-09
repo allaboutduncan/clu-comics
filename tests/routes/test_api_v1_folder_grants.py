@@ -266,12 +266,12 @@ class TestIssuesFilesystem:
 # Issue-id endpoints
 # ---------------------------------------------------------------------------
 class TestIssueEndpoints:
-    @pytest.mark.parametrize("suffix", ["", "/cover", "/download"])
+    @pytest.mark.parametrize("suffix", ["", "/cover", "/download", "/pages", "/page/0"])
     def test_reader_opens_granted_issue(self, client, lib, tokens, suffix):
         resp = client.get(f"/api/v1/issue/{lib.xmen_id}{suffix}", headers=tokens.reader)
         assert resp.status_code == 200
 
-    @pytest.mark.parametrize("suffix", ["", "/cover", "/download"])
+    @pytest.mark.parametrize("suffix", ["", "/cover", "/download", "/pages", "/page/0"])
     def test_reader_refused_ungranted_issue(self, client, lib, tokens, suffix):
         resp = client.get(f"/api/v1/issue/{lib.batman_id}{suffix}", headers=tokens.reader)
         assert resp.status_code == 404

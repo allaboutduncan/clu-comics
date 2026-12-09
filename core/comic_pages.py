@@ -15,12 +15,24 @@ had were AST assertions. Put new logic here, not in the route.
   so eviction cannot remove the folder mid-read.
 - ``_is_valid_image_data`` is what makes each step fall through: a tool that
   exits 0 with half a JPEG has not produced the page.
+
+The top half of the module is the one owner of *which entries are pages and in
+what order* (``list_pages``, ``read_page``). The web reader, the OPDS page
+stream and the token API all number pages through it, so page N is the same
+image everywhere. That logic used to be pasted into three route bodies.
 """
 import atexit
+import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import zipfile
+from collections import OrderedDict
+
+import rarfile
 
 from core.app_logging import app_logger
 from core.rar_extract_cache import RarExtractCache
@@ -186,3 +198,271 @@ def _extract_single_rar_entry(rar_path, entry_name):
 
     app_logger.error(f"All extraction methods failed for {entry_name} in {rar_path}")
     return None
+
+
+# ---------------------------------------------------------------------------
+# Pages: which archive entries are pages, in what order, and reading one
+# ---------------------------------------------------------------------------
+
+PAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+PAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+ZIP_EXTENSIONS = (".cbz", ".zip")
+RAR_EXTENSIONS = (".cbr",)
+
+MIN_PAGE_WIDTH = 64
+MAX_PAGE_WIDTH = 4096
+RESIZED_JPEG_QUALITY = 85
+
+# How long a client may reuse a served page. Private because pages are
+# access-checked per user, and short because the URL does not change when the
+# comic is rewritten.
+PAGE_MAX_AGE = 300
+
+
+class UnsupportedFormat(Exception):
+    """The file is not an archive type pages can be read from."""
+
+
+class PageOutOfRange(Exception):
+    """The requested page index is not a page of this comic."""
+
+
+class PageUnreadable(Exception):
+    """The page exists but no reader could produce its bytes."""
+
+
+def natural_sort_key(name):
+    """Sort key that orders ``2.jpg`` before ``10.jpg``."""
+    return [
+        int(text) if text.isdigit() else text.lower()
+        for text in re.split("([0-9]+)", name)
+    ]
+
+
+def is_page_name(name):
+    """True for an archive entry that is a page.
+
+    Not a page: anything that is not an image, macOS resource forks under
+    ``__MACOSX``, and dot-files.
+    """
+    if not name.lower().endswith(PAGE_EXTENSIONS):
+        return False
+    if name.startswith("__MACOSX"):
+        return False
+    return not os.path.basename(name).startswith(".")
+
+
+def sort_page_names(names):
+    """The pages among *names*, in reading order."""
+    return sorted((n for n in names if is_page_name(n)), key=natural_sort_key)
+
+
+def _archive_kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in ZIP_EXTENSIONS:
+        return "zip"
+    if ext in RAR_EXTENSIONS:
+        return "rar"
+    raise UnsupportedFormat(ext)
+
+
+def is_supported(path):
+    """True when pages can be read from *path* (by extension)."""
+    try:
+        _archive_kind(path)
+    except UnsupportedFormat:
+        return False
+    return True
+
+
+def _open_archive(path, kind):
+    if kind == "zip":
+        return zipfile.ZipFile(path, "r")
+    return rarfile.RarFile(path, "r")
+
+
+# Page listings, keyed on the path and invalidated by mtime and size. A client
+# streaming a comic asks for one page per request, and a reader app prefetches
+# several at once; without this every request re-reads the archive's directory.
+# In-process, so it relies on gunicorn's single worker like the other caches.
+_LISTING_CACHE_SIZE = 64
+_listing_cache = OrderedDict()
+_listing_lock = threading.Lock()
+
+
+def _stat_key(path):
+    st = os.stat(path)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _cached_listing(path):
+    try:
+        key = _stat_key(path)
+    except OSError:
+        return None, None
+    with _listing_lock:
+        hit = _listing_cache.get(path)
+        if hit and hit[0] == key:
+            _listing_cache.move_to_end(path)
+            return key, hit[1]
+    return key, None
+
+
+def _store_listing(path, key, names):
+    if key is None:
+        return
+    with _listing_lock:
+        _listing_cache[path] = (key, names)
+        _listing_cache.move_to_end(path)
+        while len(_listing_cache) > _LISTING_CACHE_SIZE:
+            _listing_cache.popitem(last=False)
+
+
+def _listing(path, archive):
+    """Page names of an already-open *archive*, through the cache."""
+    key, names = _cached_listing(path)
+    if names is None:
+        names = tuple(sort_page_names(archive.namelist()))
+        _store_listing(path, key, names)
+    return names
+
+
+def list_pages(path):
+    """Entry names of the pages of *path*, in reading order.
+
+    Raises ``UnsupportedFormat`` for a type with no reader, and whatever the
+    archive library raises for a damaged file.
+    """
+    kind = _archive_kind(path)
+    key, names = _cached_listing(path)
+    if names is not None:
+        return names
+    archive = _open_archive(path, kind)
+    try:
+        names = tuple(sort_page_names(archive.namelist()))
+    finally:
+        archive.close()
+    _store_listing(path, key, names)
+    return names
+
+
+def page_count(path):
+    """Number of pages in *path*. Raises like ``list_pages``."""
+    return len(list_pages(path))
+
+
+def page_entries(path):
+    """``[{"index", "name", "size"}]`` for every page, in reading order.
+
+    ``size`` is the uncompressed byte size the archive records. Raises like
+    ``list_pages``.
+    """
+    kind = _archive_kind(path)
+    archive = _open_archive(path, kind)
+    try:
+        entries = []
+        for index, name in enumerate(_listing(path, archive)):
+            info = archive.getinfo(name)
+            size = info.file_size if hasattr(info, "file_size") else info.compress_size
+            entries.append({"index": index, "name": name, "size": size})
+        return entries
+    finally:
+        archive.close()
+
+
+def read_page(path, index):
+    """``(bytes, mimetype)`` of page *index* (zero-based) of *path*.
+
+    A ``.cbr`` is read with ``rarfile`` first; truncated data or an error falls
+    back to the command-line tools, after the archive is closed so a tool never
+    opens a file this process still holds.
+
+    Raises ``UnsupportedFormat``, ``PageOutOfRange``, ``PageUnreadable``, and
+    whatever the archive library raises for a damaged file.
+    """
+    kind = _archive_kind(path)
+    archive = _open_archive(path, kind)
+    try:
+        names = _listing(path, archive)
+        if index < 0 or index >= len(names):
+            raise PageOutOfRange(index)
+        name = names[index]
+        if kind == "zip":
+            data = archive.read(name)
+        else:
+            data = None
+            try:
+                data = archive.read(name)
+                if not _is_valid_image_data(data):
+                    app_logger.warning(
+                        f"rarfile returned truncated data for {name} from {path}"
+                    )
+                    data = None
+            except Exception as exc:
+                app_logger.warning(
+                    f"rarfile failed to read {name} from {path} "
+                    f"({type(exc).__name__}), falling back to subprocess extraction"
+                )
+    finally:
+        archive.close()
+
+    if data is None:
+        data = _extract_single_rar_entry(path, name)
+        if data is None:
+            raise PageUnreadable(name)
+
+    mimetype = PAGE_MIME_TYPES.get(os.path.splitext(name)[1].lower(), "image/jpeg")
+    return data, mimetype
+
+
+def clamp_width(raw):
+    """A requested maximum width as an int within bounds, or None for "as is"."""
+    try:
+        width = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0:
+        return None
+    return max(MIN_PAGE_WIDTH, min(MAX_PAGE_WIDTH, width))
+
+
+def fit_page(data, mimetype, max_width=None, allowed_types=None):
+    """Shrink a page to *max_width* and/or re-encode it to an allowed type.
+
+    The original bytes come back untouched unless the image is wider than
+    *max_width* or its type is not in *allowed_types*; a page is never
+    enlarged. A changed page is a JPEG. An image Pillow cannot decode is
+    returned as it is: a client is better served by the original than by an
+    error.
+    """
+    must_convert = bool(allowed_types) and mimetype not in allowed_types
+    if not max_width and not must_convert:
+        return data, mimetype
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            too_wide = bool(max_width) and img.width > max_width
+            if not too_wide and not must_convert:
+                return data, mimetype
+            if too_wide:
+                height = max(1, round(img.height * max_width / img.width))
+                # Lets the JPEG decoder downscale while decoding.
+                img.draft("RGB", (max_width, height))
+                img = img.resize((max_width, height), Image.LANCZOS)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=RESIZED_JPEG_QUALITY)
+            return buf.getvalue(), "image/jpeg"
+    except Exception as exc:
+        app_logger.debug(f"Could not resize page ({type(exc).__name__}: {exc})")
+        return data, mimetype

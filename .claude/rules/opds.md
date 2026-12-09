@@ -1,0 +1,94 @@
+---
+paths:
+  - "routes/opds.py"
+  - "templates/opds_feed.xml"
+  - "core/comic_pages.py"
+  - "core/issue_lookup.py"
+  - "routes/reading.py"
+  - "routes/api_v1.py"
+---
+
+# OPDS feeds, page streaming and the page helper
+
+### OPDS
+
+`routes/opds.py` serves OPDS 1.2 feeds with the Page Streaming Extension
+(OPDS-PSE 1.2, #839). A reader app sends HTTP Basic or a per-user Bearer token
+on every request and holds no session.
+
+Things that look arbitrary and are not:
+
+- **Every link in a feed points back under `/opds`.** `/opds` is the only
+  prefix whose requests are authenticated by `_opds_auth`; everything else sits
+  behind the session login gate (`routes/auth.py` `_EXEMPT_PREFIXES`). Feeds
+  once linked to `/api/download`, `/api/thumbnail` and `/api/folder-thumbnail`,
+  so with login required an app could browse and was then refused every
+  download and cover. Nothing caught it, because the test app stubs those
+  routes. `TestFeedLinksAreFetchable` follows the links with the credential
+  that fetched the feed; keep a test of that shape for any new link.
+- **Files are addressed by `file_index.id`, never by path**, through
+  `core.issue_lookup.authorized_file_row`. A forbidden id is a 404, the same as
+  an unknown one, and a directory row's id never resolves. A file on disk that
+  is not indexed yet is listed by title with no links. Ids do not survive an
+  index rebuild; that is fine because every feed is built fresh, but never
+  store one.
+- **Bearer is checked before Basic and uses the token API's throttle scope and
+  key** (`SCOPE_TOKEN`, `token_account_key`), so a guessed token counts against
+  the token and not against an account name. Implicit-owner mode asks for
+  nothing, as before.
+- **`{pageNumber}` is zero-based and `pse:lastRead` is one-based.** That is the
+  spec, not a mistake, and one-based is also how `reading_positions` stores a
+  position, so it is passed through unchanged (clamped to the page count).
+- **The stream placeholders are appended after `url_for`.** `url_for` would
+  percent-encode the braces a reader has to find. The template escapes the `&`.
+- **A streamed page is JPEG, PNG or GIF.** The spec allows nothing else, so a
+  WebP or BMP page is re-encoded (`PSE_IMAGE_TYPES`). `width` shrinks a wider
+  page and never enlarges one; an unfilled `{maxWidth}` means "as it is".
+- **Fetching a page records nothing.** Reader apps fetch ahead of the page on
+  screen, so a fetch is not evidence of reading: writing on fetch would mark
+  issues read that were not. Position is written only by CLU's reader and
+  `PUT /api/v1/progress`. This is the same rule as the reader's
+  `highestPageViewed`.
+- **`pse:count` is required on every stream link, so the count is stored**
+  (`file_index.page_count`, NULL until counted). A feed counts the files that
+  have none inside a time budget (`PAGE_COUNT_BUDGET_SECONDS`): pages are
+  counted with no connection open and written in one short transaction. Files
+  past the budget are listed without a stream link and counted by a later
+  request. Nothing clears the count when a comic is rewritten; instead every
+  route that lists an archive's pages corrects it (`note_page_count`), and the
+  stream always validates against the real listing, so a stale count costs one
+  404 and never a wrong page.
+- **The to-read feed applies folder grants.** A list can name something the
+  user has since lost access to, and its name is not shown either. A library
+  grant with no folder picks grants nothing.
+- **`/opds/folder-art` shares its body with `/api/folder-thumbnail`**
+  (`routes.collection._serve_folder_art`) so the confinement cannot drift, and
+  first requires a library path: the shared check also admits WATCH, TARGET and
+  the system temp directory.
+- **`/opds/cover/<id>` only serves from `core/thumbnail_cache.py`.** A missing
+  or stale thumbnail is regenerated in the request, because a reader app shows
+  the image it is given and does not poll a placeholder as the web grid does.
+  See `thumbnails.md` for the cache's own rules.
+
+### The page helper
+
+`core/comic_pages.py` is the one owner of *which archive entries are pages and
+in what order* (`list_pages`, `read_page`, `page_entries`). The web reader
+(`/api/read/...`), the OPDS stream and the token API (`/api/v1/issue/<id>/pages`
+and `/page/<n>`) all number pages through it, so page N is the same image
+everywhere. That logic used to be pasted into three route bodies, and the token
+API's cover sorted differently from the reader.
+
+- Listings are cached in process, keyed on the path and invalidated by mtime
+  and size, so a prefetching client does not re-read the archive's directory
+  per page. It relies on gunicorn's single worker.
+- A `.cbr` page is read with `rarfile` first and falls back to the command-line
+  tools; the archive is closed before a tool opens it.
+- The web reader keeps answering a failure with `error.svg` and a 200 (it is an
+  `<img>` src). OPDS and the token API answer with real status codes.
+- `core/thumbnail_cache.py` still picks its cover with its own lexical sort.
+  Changing it would change covers already cached on every install; leave it.
+
+Tests: `tests/routes/test_opds_streaming.py`, `tests/unit/test_comic_pages.py`,
+`tests/routes/test_reader_page_routes.py`, `TestPages` in
+`tests/routes/test_api_v1.py`.

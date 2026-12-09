@@ -237,7 +237,7 @@ ENDPOINTS = [
         "section": "Issue",
         "method": "GET",
         "path": "/api/v1/issue/<file_id>/cover",
-        "summary": "JPEG of the first image inside the CBZ. Use ?size=N to clamp the long edge.",
+        "summary": "JPEG of the first page (CBZ or CBR). Use ?size=N to clamp the long edge.",
         "auth": True,
         "params": [
             {"name": "file_id", "type": "int", "default": "(path)", "desc": "file_index.id."},
@@ -262,6 +262,44 @@ ENDPOINTS = [
         "example_path": "/api/v1/issue/42/download",
         "example_query": "",
         "response": "binary; 200 (full) or 206 (partial, when Range supplied).",
+    },
+    {
+        "section": "Issue",
+        "method": "GET",
+        "path": "/api/v1/issue/<file_id>/pages",
+        "summary": "Page count and the byte size of each page, in reading order. CBZ and CBR.",
+        "auth": True,
+        "params": [
+            {"name": "file_id", "type": "int", "default": "(path)", "desc": "file_index.id."},
+        ],
+        "body": None,
+        "example_path": "/api/v1/issue/42/pages",
+        "example_query": "",
+        "response": {
+            "id": 42,
+            "count": 2,
+            "pages": [
+                {"index": 0, "name": "page_000.jpg", "size": 482113},
+                {"index": 1, "name": "page_001.jpg", "size": 501992},
+            ],
+        },
+    },
+    {
+        "section": "Issue",
+        "method": "GET",
+        "path": "/api/v1/issue/<file_id>/page/<page_num>",
+        "summary": "One page image, so an issue can be read without downloading the file. "
+                   "A CBR is decoded on the server. Save the position with PUT /api/v1/progress.",
+        "auth": True,
+        "params": [
+            {"name": "file_id", "type": "int", "default": "(path)", "desc": "file_index.id."},
+            {"name": "page_num", "type": "int", "default": "(path)", "desc": "Zero-based page index, below the count from /pages."},
+            {"name": "max_width", "type": "int", "default": "—", "desc": "Shrink a wider page to this many px (64–4096). A narrower page is sent unchanged."},
+        ],
+        "body": None,
+        "example_path": "/api/v1/issue/42/page/0",
+        "example_query": "max_width=1200",
+        "response": "binary image in the page's own type, or image/jpeg when resized; 404 if the page does not exist.",
     },
     {
         "section": "Reading progress",
