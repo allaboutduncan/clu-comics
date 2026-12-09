@@ -2,7 +2,8 @@
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:opds="http://opds-spec.org/2010/catalog"
       xmlns:dcterms="http://purl.org/dc/terms/"
-      xmlns:pse="http://vaemendis.net/opds-pse/ns">
+      xmlns:pse="http://vaemendis.net/opds-pse/ns"
+      xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
   <id>{{ feed_id }}</id>
   <title>{{ feed_title }}</title>
   <updated>{{ updated }}</updated>
@@ -14,6 +15,23 @@
   <link rel="self" href="{{ self_url }}" type="application/atom+xml;profile=opds-catalog"/>
   {% if parent_url %}
   <link rel="up" href="{{ parent_url }}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  {% endif %}
+  {% if search_url %}
+  <link rel="search" href="{{ search_url }}" type="application/opensearchdescription+xml"/>
+  {% endif %}
+  {% if paging %}
+  <opensearch:totalResults>{{ paging.total }}</opensearch:totalResults>
+  <opensearch:itemsPerPage>{{ paging.per_page }}</opensearch:itemsPerPage>
+  <opensearch:startIndex>{{ paging.start_index }}</opensearch:startIndex>
+  {% if paging.first_url %}
+  <link rel="first" href="{{ paging.first_url }}" type="application/atom+xml;profile=opds-catalog"/>
+  {% endif %}
+  {% if paging.previous_url %}
+  <link rel="previous" href="{{ paging.previous_url }}" type="application/atom+xml;profile=opds-catalog"/>
+  {% endif %}
+  {% if paging.next_url %}
+  <link rel="next" href="{{ paging.next_url }}" type="application/atom+xml;profile=opds-catalog"/>
+  {% endif %}
   {% endif %}
 
   {% for entry in entries %}
