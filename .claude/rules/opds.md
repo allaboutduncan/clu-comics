@@ -44,11 +44,42 @@ Things that look arbitrary and are not:
 - **A streamed page is JPEG, PNG or GIF.** The spec allows nothing else, so a
   WebP or BMP page is re-encoded (`PSE_IMAGE_TYPES`). `width` shrinks a wider
   page and never enlarges one; an unfilled `{maxWidth}` means "as it is".
-- **Fetching a page records nothing.** Reader apps fetch ahead of the page on
-  screen, so a fetch is not evidence of reading: writing on fetch would mark
-  issues read that were not. Position is written only by CLU's reader and
-  `PUT /api/v1/progress`. This is the same rule as the reader's
-  `highestPageViewed`.
+- **Fetching a page records no position.** Reader apps fetch ahead of the page
+  on screen, so a fetch does not say where the reader is, and a guessed
+  position would be handed back to the app as `pse:lastRead`. Position is
+  written only by CLU's reader and `PUT /api/v1/progress`.
+- **Finishing an issue is inferred from the fetches** (`core/opds_completion.py`,
+  called by `stream` through `_note_stream_fetch`), because OPDS gives an app
+  no way to report it. Two tests, both needed: a page at or past the web
+  reader's finish line was fetched (`hasFinishedCurrentComic` in `reader.js`:
+  second-to-last page from 10 pages up, else the last), and the pages leading
+  up to it arrived a page turn at a time (of the last `TAIL_PAGES`, ordered by
+  when each last arrived, `REQUIRED_GAPS` gaps of `MIN_SECONDS_PER_PAGE` or
+  more). Without the second, an app caching issues for offline reading marks
+  every one of them read. **Only gaps between tail pages count, never time
+  since the issue was opened**: the first version divided elapsed time by
+  pages fetched, so three pages read and an offline grab an hour later was a
+  read, and so was a jump to the last page. Two gaps, because one re-request
+  after a grab makes one. Prefetching makes it fire a few pages early, which
+  is wanted: the last pages are usually ads and letters. It errs toward
+  missing a read (a resume inside the app's prefetch of the end, an app that
+  pages from its own cache). A failed pace test is retried on a later fetch
+  past the line.
+  - It writes what the web reader writes for a finished comic (the read with
+    its ComicInfo credits, the user's stats caches, the bookmark), and
+    **nothing invented**: no reading session, no time spent, no Metron
+    scrobble (a wrong one cannot be taken back).
+  - An issue already read is left alone, so re-reading does not move its date.
+  - The tracker is in memory (single worker), keyed on user and path, expires
+    after `ENTRY_TTL_SECONDS` and is capped. A restart loses one issue's
+    evidence.
+  - The tracker reports a finish once, so `_note_stream_fetch` hands it back
+    (`opds_completion.retry`) when the read could not be written: a busy
+    database must not lose a finished issue. `mark_issue_read` logs the INFO
+    line; the route adds none.
+  - It runs after the page is read and never fails the response. The
+    `OPDS_MARK_READ` setting (on by default, Settings > OPDS Reader Apps)
+    turns it off.
 - **`pse:count` is required on every stream link, so the count is stored**
   (`file_index.page_count`, NULL until counted). A feed counts the files that
   have none inside a time budget (`PAGE_COUNT_BUDGET_SECONDS`): pages are
@@ -141,7 +172,8 @@ API's cover sorted differently from the reader.
 - `core/thumbnail_cache.py` still picks its cover with its own lexical sort.
   Changing it would change covers already cached on every install; leave it.
 
-Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`,
+Tests: `tests/routes/test_opds_streaming.py`, `tests/unit/test_opds_completion.py`,
+`tests/unit/test_opds_mark_read_wiring.py`, `tests/routes/test_opds_search.py`,
 `tests/routes/test_opds_navigation.py`, `tests/routes/test_opds_user_lists.py`,
 `tests/routes/test_opds_reading_lists.py`, `TestSummaryColumn` in
 `tests/integration/test_database_file_index.py`, `tests/unit/test_comic_pages.py`,

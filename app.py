@@ -6346,6 +6346,9 @@ def save_system_perf_config():
         set_setting("IGNORED_TERMS", data.get("ignored_terms", "") or "")
         set_setting("IGNORED_FILES", data.get("ignored_files", "") or "")
         set_setting("ENABLE_DEBUG_LOGGING", bool(data.get("enableDebugLogging", False)))
+        # Written only when sent, so a cached older page cannot switch it off.
+        if "opdsMarkRead" in data:
+            set_setting("OPDS_MARK_READ", bool(data.get("opdsMarkRead")))
         set_setting("XML_YEAR", bool(data.get("xmlYear", False)))
         set_setting("XML_MARKDOWN", bool(data.get("xmlMarkdown", False)))
         set_setting("XML_LIST", bool(data.get("xmlList", False)))
@@ -6566,6 +6569,7 @@ def config_page():
         flaresolverrEnabled=st["FLARESOLVERR_ENABLED"],
         downloadAllowPrivateHosts=st["DOWNLOAD_ALLOW_PRIVATE_HOSTS"],
         enableDebugLogging=st["ENABLE_DEBUG_LOGGING"],
+        opdsMarkRead=st["OPDS_MARK_READ"],
         bootstrapTheme=get_user_preference("bootstrap_theme", default="default"),
         pageWidth=st["PAGE_WIDTH"],
         timezone=get_user_preference("timezone", default="UTC"),

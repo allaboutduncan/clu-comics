@@ -1629,6 +1629,28 @@
                     </div>
                 </div>
 
+                <!-- OPDS Configuration -->
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">OPDS Reader Apps</h2>
+                    <p class="text-muted">How CLU treats reading done in an OPDS reader app.</p>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="opdsMarkRead" name="opdsMarkRead"
+                                    {% if opdsMarkRead %}checked{% endif %}>
+                                <label class="form-check-label" for="opdsMarkRead">Mark issues read when finished in an OPDS reader app</label>
+                                <small class="form-text text-muted">
+                                    <br />Inferred from the pages the app streams, so it can mark an issue a few
+                                    pages early. An app that only saves an issue for offline reading does not
+                                    mark it.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Logging & Debugging Configuration -->
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">Logging & Debugging</h2>
@@ -2736,6 +2758,7 @@
             ignored_terms: document.getElementById('ignored_terms')?.value || '',
             ignored_files: document.getElementById('ignored_files')?.value || '',
             enableDebugLogging: document.getElementById('enableDebugLogging')?.checked || false,
+            opdsMarkRead: document.getElementById('opdsMarkRead')?.checked,
             xmlYear: document.getElementById('xmlYear')?.checked || false,
             xmlMarkdown: document.getElementById('xmlMarkdown')?.checked || false,
             xmlList: document.getElementById('xmlList')?.checked || false
