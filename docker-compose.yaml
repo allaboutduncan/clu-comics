@@ -45,6 +45,10 @@ services:
             ## request refused": your public address(es), comma-separated.
             ## See "Running behind a reverse proxy" in README.md.
             # - CLU_TRUSTED_ORIGINS=https://comics.example.com
+            ## Recovery only: switches off single sign-on from a reverse proxy
+            ## (Settings -> System and Performance) if a wrong proxy address
+            ## locked you out. See "Single sign-on from the proxy" in README.md.
+            # - CLU_SSO_DISABLED=1
             ## The built-in FlareSolverr (Cloudflare challenges on GetComics mirrors)
             ## listens on 127.0.0.1:18191 inside the container. Change it only if
             ## another service on the same network already uses that port, e.g. with

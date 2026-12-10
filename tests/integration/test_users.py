@@ -47,6 +47,26 @@ class TestUserCrud:
         # Password must be hashed, never stored plaintext.
         assert user["password_hash"] and user["password_hash"] != "pw"
 
+    def test_auth_source_defaults_to_local(self, db_connection):
+        """'sso' marks an account a reverse proxy created (core/sso.py)."""
+        from core.database import list_users
+
+        create_user("alice", password="pw", role="reader")
+        create_user("sam", role="clerk", auth_source="sso")
+        assert get_user_by_username("alice")["auth_source"] == "local"
+        assert get_user_by_username("sam")["auth_source"] == "sso"
+        assert {u["username"]: u["auth_source"] for u in list_users()} == {
+            "alice": "local", "sam": "sso"}
+
+    def test_auth_source_is_added_to_a_database_that_predates_it(self, db_connection):
+        """init_db() on an existing users table: every account becomes 'local'."""
+        create_user("alice", password="pw", role="owner")
+        db_connection.execute("ALTER TABLE users DROP COLUMN auth_source")
+        db_connection.commit()
+        init_db()
+        assert get_user_by_username("alice")["auth_source"] == "local"
+        assert get_user_by_username("alice")["role"] == "owner"
+
     def test_username_is_unique_case_insensitive(self, db_connection):
         assert create_user("Bob", password="pw")
         assert create_user("bob", password="pw2") is None  # UNIQUE COLLATE NOCASE

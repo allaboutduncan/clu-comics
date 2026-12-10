@@ -382,3 +382,24 @@ def _wrapped_slides_in_tmp(tmp_path, monkeypatch):
         return
     monkeypatch.setattr(wrapped_slides, "get_cache_dir", lambda: str(tmp_path / "cache"))
     yield
+
+
+# ---------------------------------------------------------------------------
+# Fixture: single sign-on state doesn't outlive a test (autouse)
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _reset_sso_state(monkeypatch):
+    """``core.sso`` memoises the parsed settings and stamps each user's last
+    sign-in in process-global state; user ids repeat across the fresh databases
+    tests build, so a stamp from one test would swallow the next one's write.
+    The kill-switch variable must not leak in from the developer's shell."""
+    import sys
+
+    monkeypatch.delenv("CLU_SSO_DISABLED", raising=False)
+    module = sys.modules.get("core.sso")
+    if module is not None:
+        module.reset_state()
+    yield
+    module = sys.modules.get("core.sso")
+    if module is not None:
+        module.reset_state()

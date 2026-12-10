@@ -149,11 +149,16 @@ function alertMsg(msg, type = "danger") {
      <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
 }
 
+// True while a reverse proxy signs users in (Settings > Single Sign-On): a new
+// account then needs no password.
+let SSO_ACTIVE = false;
+
 async function loadUsers() {
   const resp = await fetch("/api/admin/users");
   if (!resp.ok) { alertMsg("Failed to load users."); return; }
   const data = await resp.json();
   LIBRARIES = data.libraries || [];
+  SSO_ACTIVE = data.sso_active === true;
   const openInstall = data.login_required === false;
   document.getElementById("open-install-notice").classList.toggle("d-none", !openInstall);
   // The setup page only serves a placeholder owner; otherwise the owner row's
@@ -176,8 +181,12 @@ async function loadUsers() {
     // while the owner has no password, so this is the way out of that state.
     const setup = u.needs_setup
       ? " <a href='{{ url_for('setup.setup_owner_page') }}' class='badge bg-danger text-decoration-none'>Needs setup</a>" : "";
+    // Created by the sign-on proxy at the user's first visit; its role follows
+    // the proxy's groups when a group map is set.
+    const sso = u.auth_source === "sso"
+      ? " <span class='badge bg-info' title='Created by single sign-on'>SSO</span>" : "";
     return `<tr>
-      <td>${CLU.escapeHtml(u.username)}${setup}</td>
+      <td>${CLU.escapeHtml(u.username)}${setup}${sso}</td>
       <td>${CLU.escapeHtml(u.display_name || "")}</td>
       <td><span class="badge ${ROLE_BADGE[u.role]}">${ROLE_LABEL[u.role]}</span></td>
       <td>${status}</td>
@@ -349,8 +358,10 @@ function openCreate() {
   document.getElementById("f-username").disabled = false;
   document.getElementById("f-display").value = "";
   document.getElementById("f-password").value = "";
-  document.getElementById("pw-label").textContent = "Password";
-  document.getElementById("pw-help").textContent = "";
+  document.getElementById("pw-label").textContent = SSO_ACTIVE ? "Password (optional)" : "Password";
+  document.getElementById("pw-help").textContent = SSO_ACTIVE
+    ? "Leave blank for someone who signs in through the single sign-on proxy. Use the username the proxy sends."
+    : "";
   document.getElementById("f-role").value = "reader";
   document.getElementById("f-active").checked = true;
   document.getElementById("active-wrap").style.display = "none";

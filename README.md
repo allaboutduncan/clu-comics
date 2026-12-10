@@ -134,6 +134,20 @@ If a proxy rewrites `Host` to the container's address and sends no `X-Forwarded-
             - CLU_TRUSTED_ORIGINS=https://comics.example.com
 ```
 
+#### Single sign-on from the proxy
+
+If an auth proxy (Authentik, Authelia, oauth2-proxy, Tailscale serve) already signs your users in, CLU can take the user from the proxy's headers, so nobody logs in twice. It is off by default: Settings → System and Performance → **Single Sign-On**.
+
+- **Trusted proxy addresses.** The headers are honoured only on requests that reach CLU from the addresses you list (IPs or CIDR ranges), judged by the connection itself and not by `X-Forwarded-For`. From any other address they are ignored and the normal login applies. List the proxy itself, not a whole Docker network: every address listed can sign in as anyone.
+- **Headers.** Authentik: `X-authentik-username` / `X-authentik-groups` (the defaults). Authelia: `Remote-User` / `Remote-Groups`. oauth2-proxy: `X-Forwarded-User` / `X-Forwarded-Groups`. The proxy must set these itself and drop any copy a client sent, which forward-auth setups do.
+- **Roles.** Map groups to roles (`comics-admins=owner`, one per line). An account is created at a user's first visit with the highest mapped role, or the default role when no group matches (Reader, Clerk, or no access). Accounts created this way follow their groups at every visit; accounts you create on the Users page keep the role you gave them. A new Reader or Clerk sees nothing until you grant folders.
+- **Switching it on** is only accepted while you are opening CLU through the proxy: the save is refused, with the reason, if the settings would not recognise your own request, and the user the proxy names for you becomes a Store Owner.
+- **Direct access.** While it is on, a request that does not come through the proxy is never treated as the Store Owner, even if no account has a password. Accounts that have a CLU password can still log in directly.
+- **OPDS reader apps and API clients** do not pass through the proxy's login. Give them an API token (My Account → API Tokens), or a CLU password for OPDS Basic auth.
+- **Locked out?** Set `CLU_SSO_DISABLED=1` on the container and restart: single sign-on is off whatever is saved.
+
+This is separate from **Custom Headers** (Settings → Download and API) and from the browser extension's custom headers. Those are headers CLU or the extension *sends* (for example Cloudflare Access service tokens), they are not used to identify anyone, and they keep working unchanged with single sign-on on or off. The extension's `POST /download` needs no sign-in either way.
+
 ### Built-in FlareSolverr
 
 Some GetComics mirrors answer with a Cloudflare "Just a moment…" check that a normal download cannot pass. The Docker image ships its own [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) (a headless Chromium) for that, so there is no second container to install.

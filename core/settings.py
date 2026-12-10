@@ -62,6 +62,17 @@ SETTINGS_SCHEMA = {
     # has no progress report, so it is inferred (core/opds_completion.py).
     # Never in an ini.
     "OPDS_MARK_READ": _s("opds_mark_read", _B, True, "system"),
+    # Trusted-header single sign-on (core/sso.py, #860). Inbound identity from
+    # an auth proxy; unrelated to HEADERS below, which is outbound. Saved only
+    # through /api/admin/sso, which validates them together. Never in an ini.
+    "SSO_ENABLED": _s("sso_enabled", _B, False, "security"),
+    "SSO_TRUSTED_PROXIES": _s("sso_trusted_proxies", _S, "", "security"),
+    "SSO_USER_HEADER": _s("sso_user_header", _S, "X-authentik-username", "security"),
+    "SSO_GROUPS_HEADER": _s("sso_groups_header", _S, "X-authentik-groups", "security"),
+    "SSO_GROUP_ROLES": _s("sso_group_roles", _S, "", "security"),
+    "SSO_DEFAULT_ROLE": _s("sso_default_role", _S, "reader", "security"),
+    "SSO_AUTO_CREATE": _s("sso_auto_create", _B, True, "security"),
+    "SSO_LOGOUT_URL": _s("sso_logout_url", _S, "", "security"),
     # comicinfo
     "XML_YEAR": _s("xml_year", _B, False, "metadata"),
     "XML_MARKDOWN": _s("xml_markdown", _B, False, "metadata"),
@@ -187,6 +198,11 @@ SECRET_PREFERENCES = frozenset({
     "rec_api_key",
     "pixeldrain_api_key",
     "custom_headers",
+    # Header *names*, not credentials, but they decide who a request is
+    # (core/sso.py): read and written through /api/admin/sso only, never the
+    # generic route.
+    "sso_user_header",
+    "sso_groups_header",
 })
 
 
