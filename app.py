@@ -6256,9 +6256,6 @@ def save_download_api_config():
         # page cannot switch the bundled solver off.
         if "flaresolverrEnabled" in data:
             set_setting("FLARESOLVERR_ENABLED", bool(data.get("flaresolverrEnabled")))
-        # Same rule: a page without the switch must not turn it off.
-        if "opdsMarkRead" in data:
-            set_setting("OPDS_MARK_READ", bool(data.get("opdsMarkRead")))
         if "downloadAllowPrivateHosts" in data:
             set_setting("DOWNLOAD_ALLOW_PRIVATE_HOSTS", bool(data.get("downloadAllowPrivateHosts")))
 
@@ -6349,6 +6346,9 @@ def save_system_perf_config():
         set_setting("IGNORED_TERMS", data.get("ignored_terms", "") or "")
         set_setting("IGNORED_FILES", data.get("ignored_files", "") or "")
         set_setting("ENABLE_DEBUG_LOGGING", bool(data.get("enableDebugLogging", False)))
+        # Written only when sent, so a cached older page cannot switch it off.
+        if "opdsMarkRead" in data:
+            set_setting("OPDS_MARK_READ", bool(data.get("opdsMarkRead")))
         set_setting("XML_YEAR", bool(data.get("xmlYear", False)))
         set_setting("XML_MARKDOWN", bool(data.get("xmlMarkdown", False)))
         set_setting("XML_LIST", bool(data.get("xmlList", False)))

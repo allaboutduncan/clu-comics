@@ -48,11 +48,16 @@ Chosen by the user: option 1, erring eager.
   set of distinct pages fetched and a "decided" flag. `note_fetch(user_id,
   path, page, page_count, now)` returns True exactly once, when:
   - `page` (zero-based) is at or past the finish line for `page_count`, and
-  - the fetches are not a bulk grab: elapsed since the first fetch divided by
-    distinct pages fetched is at least `MIN_SECONDS_PER_PAGE` (builder's call,
-    about 2s), and
+  - the fetches are not a bulk grab. As built (changed after the branch
+    review): of the last 6 pages up to the fetched one, ordered by when each
+    last arrived, at least 2 gaps are 4s or longer. The first version divided
+    time since the first fetch by pages fetched, which counted idle time as
+    reading: three pages read and an offline grab an hour later was a read.
+    And
   - it has not already returned True for this key.
   A failed pace test is not final: a later finish-line fetch re-tests it.
+  `retry(user_id, path)` hands a finish back when the read could not be
+  written.
   Entries expire after a few hours and the map is size-capped; a lock guards
   it (8 gunicorn threads; the single worker is what makes in-memory valid).
 - **`routes/opds.py` `stream`**: after a page is read successfully, if the

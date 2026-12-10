@@ -1104,15 +1104,25 @@ def _note_stream_fetch(path, page, page_count):
         user_id = current_user_id()
         if not opds_completion.note_fetch(user_id, path, page, page_count):
             return
+    except Exception as e:
+        app_logger.warning(f"OPDS: could not track the stream of {path}: {e}")
+        return
+
+    # The tracker reports a finish once. If the read is not recorded, hand it
+    # back, so the next fetch past the finish line tries again.
+    try:
         if is_issue_read(path):
             return
         credits, _ = read_credits(path)
         if not mark_issue_read(path, page_count=page_count, **credits):
+            opds_completion.retry(user_id, path)
             return
         clear_stats_cache_prefix(f"u{user_id}:")
         delete_reading_position(path)
-        app_logger.info(f"OPDS: marked as read after it was streamed to the end: {path}")
+        # mark_issue_read logs the read itself at INFO; this says why.
+        app_logger.debug(f"OPDS: {path} was streamed to the end by user {user_id}")
     except Exception as e:
+        opds_completion.retry(user_id, path)
         app_logger.warning(f"OPDS: could not mark {path} as read: {e}")
 
 

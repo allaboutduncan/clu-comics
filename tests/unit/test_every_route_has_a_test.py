@@ -28,7 +28,6 @@ MIN_KEY = 4
 # these needs moving to a blueprint first. Remove an entry when its route gets
 # a test; never add one for a new route -- put the route in routes/.
 APP_PY_UNTESTED = {
-    "/api/config/system-perf",
     "/api/metadata-scan-status",
     "/api/metadata-scan-trigger",
     "/api/recommendations",

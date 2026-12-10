@@ -45,10 +45,16 @@ class TestSetting:
 
 
 class TestConfigPage:
-    def test_saved_only_when_sent(self):
-        src = _read("app.py")
-        assert '"opdsMarkRead" in data' in src
-        assert 'set_setting("OPDS_MARK_READ"' in src
+    def test_saved_only_when_sent_by_the_handler_the_tab_posts_to(self):
+        """The switch is on the System and Performance tab. Its save was once
+        written into the Download tab's handler, so the page said "saved" and
+        the setting never changed."""
+        html = _read("templates", "config.html")
+        save_js = html.split("opdsMarkRead: document.getElementById")[1]
+        assert save_js.index("/api/config/system-perf") < save_js.index("function ")
+        handler = ast.unparse(_function(_read("app.py"), "save_system_perf_config")).replace("'", '"')
+        assert '"opdsMarkRead" in data' in handler
+        assert 'set_setting("OPDS_MARK_READ"' in handler
 
     def test_rendered_from_the_setting(self):
         assert 'opdsMarkRead=st["OPDS_MARK_READ"]' in _read("app.py")

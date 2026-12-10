@@ -52,12 +52,19 @@ Things that look arbitrary and are not:
   called by `stream` through `_note_stream_fetch`), because OPDS gives an app
   no way to report it. Two tests, both needed: a page at or past the web
   reader's finish line was fetched (`hasFinishedCurrentComic` in `reader.js`:
-  second-to-last page from 10 pages up, else the last), and the fetches are
-  not a bulk grab (time since the first fetch / distinct pages fetched is at
-  least `MIN_SECONDS_PER_PAGE`). Without the second, an app caching issues for
-  offline reading marks every one of them read. Prefetching makes it fire a
-  few pages early, which is wanted: the last pages are usually ads and
-  letters. A failed pace test is retried on a later fetch past the line.
+  second-to-last page from 10 pages up, else the last), and the pages leading
+  up to it arrived a page turn at a time (of the last `TAIL_PAGES`, ordered by
+  when each last arrived, `REQUIRED_GAPS` gaps of `MIN_SECONDS_PER_PAGE` or
+  more). Without the second, an app caching issues for offline reading marks
+  every one of them read. **Only gaps between tail pages count, never time
+  since the issue was opened**: the first version divided elapsed time by
+  pages fetched, so three pages read and an offline grab an hour later was a
+  read, and so was a jump to the last page. Two gaps, because one re-request
+  after a grab makes one. Prefetching makes it fire a few pages early, which
+  is wanted: the last pages are usually ads and letters. It errs toward
+  missing a read (a resume inside the app's prefetch of the end, an app that
+  pages from its own cache). A failed pace test is retried on a later fetch
+  past the line.
   - It writes what the web reader writes for a finished comic (the read with
     its ComicInfo credits, the user's stats caches, the bookmark), and
     **nothing invented**: no reading session, no time spent, no Metron
@@ -66,6 +73,10 @@ Things that look arbitrary and are not:
   - The tracker is in memory (single worker), keyed on user and path, expires
     after `ENTRY_TTL_SECONDS` and is capped. A restart loses one issue's
     evidence.
+  - The tracker reports a finish once, so `_note_stream_fetch` hands it back
+    (`opds_completion.retry`) when the read could not be written: a busy
+    database must not lose a finished issue. `mark_issue_read` logs the INFO
+    line; the route adds none.
   - It runs after the page is read and never fails the response. The
     `OPDS_MARK_READ` setting (on by default, Settings > OPDS Reader Apps)
     turns it off.

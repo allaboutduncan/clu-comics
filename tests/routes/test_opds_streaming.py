@@ -418,6 +418,18 @@ class TestInferredCompletion:
         assert [r.status_code for r in responses] == [200, 200, 200]
         assert responses[0].data == PAGE_ONE
 
+    def test_a_failed_mark_is_retried_on_the_next_fetch(self, client, lib, users, paced,
+                                                        monkeypatch):
+        """The reader has finished; a busy database must not lose the read."""
+        import routes.opds as opds
+        real = opds.mark_issue_read
+        monkeypatch.setattr(opds, "mark_issue_read", lambda *a, **k: False)
+        self._read(client, users, lib)
+        assert not is_issue_read(lib.issue, user_id=users.reader_id)
+        monkeypatch.setattr(opds, "mark_issue_read", real)
+        self._read(client, users, lib, pages=(2,))
+        assert is_issue_read(lib.issue, user_id=users.reader_id)
+
 
 class TestFolderGrants:
     """An id says nothing about where a file lives, so each route checks it."""
