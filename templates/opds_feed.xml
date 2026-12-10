@@ -39,6 +39,21 @@
     <id>{{ entry.id }}</id>
     <title>{{ entry.title }}</title>
     <updated>{{ entry.updated }}</updated>
+    {% for author in entry.authors or [] %}
+    <author><name>{{ author }}</name></author>
+    {% endfor %}
+    {% if entry.issued %}
+    <dcterms:issued>{{ entry.issued }}</dcterms:issued>
+    {% endif %}
+    {% if entry.publisher %}
+    <dcterms:publisher>{{ entry.publisher }}</dcterms:publisher>
+    {% endif %}
+    {% if entry.summary %}
+    <summary type="text">{{ entry.summary }}</summary>
+    {% endif %}
+    {% if entry.content %}
+    <content type="text">{{ entry.content }}</content>
+    {% endif %}
 
     {% if entry.type == 'navigation' %}
     <link rel="subsection" href="{{ entry.href }}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>

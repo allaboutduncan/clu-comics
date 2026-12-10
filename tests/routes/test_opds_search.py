@@ -97,8 +97,10 @@ class TestSearch:
 
     def test_matches_the_series_and_the_title(self, client, lib, users):
         _tag(lib.issue, ci_series="Saga of the Swamp Thing", ci_title="The Anatomy Lesson")
-        assert set(_entries(_search(client, users.reader, "swamp"))) == {"Issue 001.cbz"}
-        assert set(_entries(_search(client, users.reader, "anatomy"))) == {"Issue 001.cbz"}
+        # A tagged result is titled from its ComicInfo, not its file name.
+        titled = {"Saga of the Swamp Thing: The Anatomy Lesson"}
+        assert set(_entries(_search(client, users.reader, "swamp"))) == titled
+        assert set(_entries(_search(client, users.reader, "anatomy"))) == titled
 
     def test_is_case_insensitive(self, client, lib, users):
         assert set(_entries(_search(client, users.reader, "ISSUE"))) == {"Issue 001.cbz"}

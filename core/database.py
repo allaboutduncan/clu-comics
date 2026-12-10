@@ -465,6 +465,16 @@ def _init_db_locked():
             c.execute("ALTER TABLE file_index ADD COLUMN page_count INTEGER")
             app_logger.info("Migrating file_index: adding page_count column")
 
+        # Migration: Add ci_summary -- ComicInfo <Summary>, shown on OPDS issue
+        # entries and in the token API. Same contract as ci_provider: NULL =
+        # not yet read, '' = read and there is none. The NULL is what puts an
+        # already-scanned comic into the idle backfill queue
+        # (get_files_needing_metronid_backfill), so existing libraries fill in
+        # without a full rescan being asked for.
+        if "ci_summary" not in columns:
+            c.execute("ALTER TABLE file_index ADD COLUMN ci_summary TEXT")
+            app_logger.info("Migrating file_index: adding ci_summary column")
+
         # Create indexes for file_index table
         c.execute("CREATE INDEX IF NOT EXISTS idx_file_index_name ON file_index(name)")
         c.execute(
@@ -4964,7 +4974,7 @@ def update_file_metadata(file_id, metadata_dict, scanned_at, has_comicinfo=None)
                     ci_volume = ?, ci_year = ?, ci_writer = ?, ci_penciller = ?,
                     ci_inker = ?, ci_colorist = ?, ci_letterer = ?, ci_coverartist = ?,
                     ci_publisher = ?, ci_genre = ?, ci_characters = ?,
-                    ci_metronid = ?, ci_provider = ?, ci_cvid = ?,
+                    ci_metronid = ?, ci_provider = ?, ci_cvid = ?, ci_summary = ?,
                     metadata_scanned_at = ?, has_comicinfo = ?
                 WHERE id = ?
             """,
@@ -4991,6 +5001,8 @@ def update_file_metadata(file_id, metadata_dict, scanned_at, has_comicinfo=None)
                     # '' = read, no recognisable provider (see the migration).
                     metadata_dict.get("ci_provider") or "",
                     _as_metron_id(metadata_dict.get("ci_cvid")) or 0,
+                    # '' = read, no <Summary>; keeps the file out of the backfill.
+                    str(metadata_dict.get("ci_summary") or ""),
                     scanned_at,
                     has_comicinfo if has_comicinfo is not None else 0,
                     file_id,
@@ -5360,6 +5372,15 @@ def _cvid_for_index(comicinfo_dict, authoritative=False):
     return 0 if authoritative else None
 
 
+def _summary_for_index(comicinfo_dict, authoritative):
+    """ci_summary for update_file_index_from_comicinfo: the text when the dict
+    names a Summary, '' when the archive was replaced with a dict that has
+    none, else None (unknown, left for the scanner to read from the XML)."""
+    if "Summary" in comicinfo_dict:
+        return str(comicinfo_dict.get("Summary") or "")
+    return "" if authoritative else None
+
+
 def update_file_index_from_comicinfo(file_path, comicinfo_dict, authoritative=False):
     """
     Update file_index name and ci_ columns from a ComicInfo-style metadata dict.
@@ -5453,7 +5474,8 @@ def update_file_index_from_comicinfo(file_path, comicinfo_dict, authoritative=Fa
                     modified_at = COALESCE(?, modified_at),
                     ci_metronid = COALESCE(?, ci_metronid),
                     ci_provider = COALESCE(?, ci_provider),
-                    ci_cvid = COALESCE(?, ci_cvid)
+                    ci_cvid = COALESCE(?, ci_cvid),
+                    ci_summary = COALESCE(?, ci_summary)
                 WHERE path = ?
                 """,
                 (
@@ -5476,6 +5498,9 @@ def update_file_index_from_comicinfo(file_path, comicinfo_dict, authoritative=Fa
                     # Same COALESCE reasoning as ci_metronid: a merge may carry an
                     # existing CV id forward that this dict does not name.
                     _cvid_for_index(comicinfo_dict, authoritative),
+                    # Same again: a dict that does not name a Summary says
+                    # nothing about the one a merge kept in the archive.
+                    _summary_for_index(comicinfo_dict, authoritative),
                     file_path,
                 ),
             )
@@ -5641,7 +5666,7 @@ def get_files_needing_metronid_backfill(limit=1000):
             WHERE type = 'file'
             AND (LOWER(path) LIKE '%.cbz' OR LOWER(path) LIKE '%.zip')
             AND has_comicinfo = 1
-            AND (ci_metronid IS NULL OR ci_cvid IS NULL)
+            AND (ci_metronid IS NULL OR ci_cvid IS NULL OR ci_summary IS NULL)
             ORDER BY modified_at DESC
             LIMIT ?
             """,
@@ -8513,7 +8538,7 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
                 order = "CAST(ci_year AS INTEGER) DESC, ci_series COLLATE NOCASE, CAST(ci_number AS INTEGER)"
             c.execute(
                 "SELECT name, path, size, ci_title, ci_series, ci_number,"
-                " ci_year, ci_publisher, has_comicinfo"
+                " ci_year, ci_publisher, has_comicinfo, ci_writer, ci_summary"
                 " FROM file_index " + where_sql +
                 " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 params + [limit, offset],
@@ -8530,6 +8555,8 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
                     "year": r["ci_year"] or "",
                     "publisher": r["ci_publisher"] or "",
                     "has_comicinfo": r["has_comicinfo"],
+                    "writer": r["ci_writer"] or "",
+                    "summary": r["ci_summary"] or "",
                 })
             conn.close()
             out = {"items": items, "total": total, "level": "issue",

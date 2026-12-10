@@ -229,7 +229,8 @@ ENDPOINTS = [
         "response": {
             "id": 42, "name": "Batman 001 (2020).cbz", "path": "/data/.../Batman 001 (2020).cbz",
             "size": 18234567, "modified_at": 1700000000, "has_comicinfo": True,
-            "metadata": {"title": "Origin", "series": "Batman", "number": "1", "year": "2020", "publisher": "DC Comics"},
+            "metadata": {"title": "Origin", "series": "Batman", "number": "1", "year": "2020", "publisher": "DC Comics",
+                         "summary": "Bruce Wayne returns to Gotham."},
             "progress": {"page_number": 5, "total_pages": 32},
         },
     },

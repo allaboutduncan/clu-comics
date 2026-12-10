@@ -186,6 +186,8 @@ def process_metadata_scan(task):
             # The ComicVine issue id (from Web or Notes) -- what a CBL reading
             # list names its issues by. 0 when there is none, like ci_metronid.
             'ci_cvid': comicvine_issue_id(metadata.get('Web'), metadata.get('Notes')) or 0,
+            # '' when there is none, which keeps the file out of the backfill.
+            'ci_summary': metadata.get('Summary', ''),
         }
 
         # Update database
@@ -365,13 +367,14 @@ def queue_missing_xml_for_rescan(limit=10000):
 
 
 def queue_metronid_backfill(limit=1000):
-    """Queue comics indexed before ci_metronid/ci_cvid existed so they fill in.
+    """Queue comics indexed before ci_metronid/ci_cvid/ci_summary existed so
+    they fill in.
 
     Reading <MetronId> means opening the archive, which is the metadata
     scanner's job anyway. Drained in batches by the queue monitor when nothing
     else is pending, at the lowest priority -- this is housekeeping, not
     something a user is waiting on. Self-terminating: every scan writes an id
-    or 0, so the underlying query empties and stays empty.
+    or 0 (and a summary or ''), so the underlying query empties and stays empty.
 
     Returns:
         Number of files queued.

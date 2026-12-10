@@ -222,10 +222,11 @@ Optional AI-powered reading recommendations based on your library and reading hi
 
 ## API & Integrations
 
-- **`/api/v1`** — a token-authenticated external API for companion reading apps: publishers, series, issues, favorites, to-read, recent, issue detail, cover, download, page-by-page reading (`/issue/<id>/pages` and `/issue/<id>/page/<n>`, with an optional `max_width`), reading progress (including a `progress/since` delta sync) and mark-read.
+- **`/api/v1`** — a token-authenticated external API for companion reading apps: publishers, series, issues, favorites, to-read, recent, issue detail (including the ComicInfo summary), cover, download, page-by-page reading (`/issue/<id>/pages` and `/issue/<id>/page/<n>`, with an optional `max_width`), reading progress (including a `progress/since` delta sync) and mark-read.
 - **`/api/v1/docs`** — the API documents itself in-app.
 - **Per-user API tokens** — created and revoked from My Account, stored hashed and shown only once.
 - **OPDS feeds** — `/opds`, `/opds/browse` and `/opds/to-read` for third-party comic reader apps, with library and folder scoping per user. Whenever login is on (any account has a password) an app signs in with HTTP Basic Auth or with a per-user API token sent as `Authorization: Bearer <token>`, so it never has to store the account password.
+- **OPDS browsing by publisher and series** — alongside the folder tree, reader apps can browse Publishers → Series → Issues built from each comic's ComicInfo. Issues are listed in issue order and show the series and number, year, publisher, writers and summary. This view covers tagged CBZ files; untagged files, CBR, PDF and EPUB are reached through the folder tree.
 - **OPDS search** — reader apps with a search box (OpenSearch) can search the library by file name, series or title, limited to what the signed-in user may see. Large folders and result lists are split into pages the app loads as you scroll.
 - **OPDS page streaming (OPDS-PSE 1.2)** — apps that support it (Panels, Chunky, KyBook and others) open an issue straight away and fetch only the page on screen, at a width that fits the device, instead of downloading the whole file first. CBR files are decoded on the server, so they open on devices with no RAR support. Each issue reports the page you last reached in CLU. Reading in an OPDS app does not move that position: apps fetch pages ahead of the one on screen, so CLU cannot tell which pages were read.
 - **Komga reading sync** — pull reading history and in-progress books from a [Komga](https://komga.org/) server.

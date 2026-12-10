@@ -897,6 +897,76 @@ class TestMetronIdIndex:
         assert get_files_needing_metronid_backfill() == []
 
 
+class TestSummaryColumn:
+    """ci_summary: NULL = not read yet, '' = read and there is none (#839)."""
+
+    def _add(self, conn, path="/data/s.cbz"):
+        from core.database import add_file_index_entry
+
+        add_file_index_entry(path.rsplit("/", 1)[-1], path, "file", parent="/data")
+        return conn.execute(
+            "SELECT id FROM file_index WHERE path = ?", (path,)).fetchone()[0]
+
+    def _summary(self, conn, fid):
+        return conn.execute(
+            "SELECT ci_summary FROM file_index WHERE id = ?", (fid,)).fetchone()[0]
+
+    def test_a_new_row_has_not_been_read(self, db_connection):
+        assert self._summary(db_connection, self._add(db_connection)) is None
+
+    def test_the_scanner_stores_the_summary(self, db_connection):
+        from core.database import update_file_metadata
+
+        fid = self._add(db_connection)
+        update_file_metadata(fid, {"ci_summary": "A long night."}, time.time(), 1)
+        assert self._summary(db_connection, fid) == "A long night."
+
+    def test_a_scan_that_finds_none_stores_blank_and_leaves_the_queue(self, db_connection):
+        from core.database import get_files_needing_metronid_backfill, update_file_metadata
+
+        fid = self._add(db_connection)
+        update_file_metadata(fid, {"ci_series": "Batman"}, time.time(), 1)
+        assert self._summary(db_connection, fid) == ""
+        assert get_files_needing_metronid_backfill() == []
+
+    def test_a_comic_scanned_before_the_column_existed_is_queued(self, db_connection):
+        """Its ids were read long ago; only the summary is missing."""
+        from core.database import get_files_needing_metronid_backfill
+
+        fid = self._add(db_connection, "/data/old.cbz")
+        db_connection.execute(
+            "UPDATE file_index SET has_comicinfo = 1, ci_metronid = 0, ci_cvid = 0"
+            " WHERE id = ?", (fid,))
+        db_connection.commit()
+        assert [f["path"] for f in get_files_needing_metronid_backfill()] == ["/data/old.cbz"]
+
+    def test_tagging_stores_the_summary(self, db_connection):
+        from core.database import update_file_index_from_comicinfo
+
+        fid = self._add(db_connection)
+        update_file_index_from_comicinfo("/data/s.cbz", {"Series": "Batman", "Summary": "New."})
+        assert self._summary(db_connection, fid) == "New."
+
+    def test_tagging_without_a_summary_keeps_what_is_stored(self, db_connection):
+        """A merge carries the archive's own Summary forward; a dict that does
+        not name one says nothing about it."""
+        from core.database import update_file_index_from_comicinfo
+
+        fid = self._add(db_connection)
+        update_file_index_from_comicinfo("/data/s.cbz", {"Series": "Batman", "Summary": "Kept."})
+        update_file_index_from_comicinfo("/data/s.cbz", {"Series": "Batman"})
+        assert self._summary(db_connection, fid) == "Kept."
+
+    def test_an_authoritative_write_without_a_summary_clears_it(self, db_connection):
+        from core.database import update_file_index_from_comicinfo
+
+        fid = self._add(db_connection)
+        update_file_index_from_comicinfo("/data/s.cbz", {"Series": "Batman", "Summary": "Old."})
+        update_file_index_from_comicinfo(
+            "/data/s.cbz", {"Series": "Batman"}, authoritative=True)
+        assert self._summary(db_connection, fid) == ""
+
+
 class TestFindFilesByMetronIds:
 
     def _own(self, conn, path, metron_id):

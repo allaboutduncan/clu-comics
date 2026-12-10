@@ -789,6 +789,7 @@ def get_issue(file_id):
             "publisher": row.get("ci_publisher") or "",
             "genre": row.get("ci_genre") or "",
             "characters": row.get("ci_characters") or "",
+            "summary": row.get("ci_summary") or "",
         },
         "progress": progress,
     })
