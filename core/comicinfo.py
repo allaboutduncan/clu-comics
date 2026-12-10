@@ -296,6 +296,34 @@ def read_comicinfo_from_zip(zip_path: str) -> dict:
         return {}
 
 
+def read_credits(path):
+    """The credits stored with a "read" record, and the ComicInfo they came from.
+
+    Returns ``(credits, comic_info)``. ``credits`` always has the keys
+    ``writer``, ``penciller``, ``characters`` and ``publisher`` (``''`` when
+    unknown), ready to pass to ``core.database.mark_issue_read``.
+    ``comic_info`` is the parsed ComicInfo, or None when the file has no
+    reader (a ``.cbr``), is missing, or could not be read. It never raises:
+    marking an issue read must not depend on its metadata.
+    """
+    credits = {"writer": "", "penciller": "", "characters": "", "publisher": ""}
+    comic_info = None
+    try:
+        if os.path.exists(path) and path.lower().endswith((".cbz", ".zip")):
+            comic_info = read_comicinfo_from_zip(path)
+            if comic_info:
+                credits = {
+                    "writer": comic_info.get("Writer", "") or "",
+                    "penciller": comic_info.get("Penciller", "") or "",
+                    "characters": comic_info.get("Characters", "") or "",
+                    "publisher": comic_info.get("Publisher", "") or "",
+                }
+    except Exception as e:
+        comic_info = None
+        app_logger.warning(f"Could not extract ComicInfo.xml metadata: {e}")
+    return credits, comic_info
+
+
 # ---------------------------------------------------------------------------
 # "Already tagged?" policy
 #

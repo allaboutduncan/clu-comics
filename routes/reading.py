@@ -186,35 +186,12 @@ def api_mark_comic_read():
         return jsonify({"error": "Missing path parameter"}), 400
 
     # Extract metadata from ComicInfo.xml if available
-    comic_info = None
-    writer = ""
-    penciller = ""
-    characters = ""
-    publisher = ""
-    try:
-        from core.comicinfo import read_comicinfo_from_zip
+    from core.comicinfo import read_credits
 
-        if os.path.exists(comic_path) and comic_path.lower().endswith((".cbz", ".zip")):
-            comic_info = read_comicinfo_from_zip(comic_path)
-            if comic_info:
-                writer = comic_info.get("Writer", "")
-                penciller = comic_info.get("Penciller", "")
-                characters = comic_info.get("Characters", "")
-                publisher = comic_info.get("Publisher", "")
-    except Exception as e:
-        app_logger.warning(f"Could not extract ComicInfo.xml metadata: {e}")
+    credits, comic_info = read_credits(comic_path)
 
     try:
-        mark_issue_read(
-            comic_path,
-            read_at,
-            page_count,
-            time_spent,
-            writer=writer,
-            penciller=penciller,
-            characters=characters,
-            publisher=publisher,
-        )
+        mark_issue_read(comic_path, read_at, page_count, time_spent, **credits)
         clear_stats_cache_prefix(f"u{current_user_id()}:")  # per-user reading caches
         # Close the reader's session. Only with a session id: this route is
         # also the grid's "Mark as read", which is not a sitting.
