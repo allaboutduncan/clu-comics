@@ -545,6 +545,14 @@ def root():
             'content': 'Issues and folders you marked to read',
         },
         {
+            'id': generate_feed_id('/opds/reading-lists'),
+            'title': 'Reading Lists',
+            'updated': get_timestamp(),
+            'type': 'navigation',
+            'href': url_for('opds.reading_lists', _external=True),
+            'content': 'Curated lists of issues, in reading order',
+        },
+        {
             'id': generate_feed_id('/opds/on-the-stack'),
             'title': 'On the Stack',
             'updated': get_timestamp(),
@@ -765,6 +773,141 @@ def on_the_stack():
         self_url=url_for('opds.on_the_stack', _external=True),
         parent_url=url_for('opds.root', _external=True),
         paging=_paging(len(items), page, 'opds.on_the_stack'),
+    )
+    # A list of issues even when it is empty.
+    response.mimetype = OPDS_ACQUISITION_MIME
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Reading lists
+# ---------------------------------------------------------------------------
+
+def _entry_path(entry):
+    """The file a reading-list entry points at: a hand-picked one wins."""
+    return entry.get('manual_override_path') or entry.get('matched_file_path')
+
+
+@opds_bp.route('/reading-lists')
+def reading_lists():
+    """Every reading list, newest first, as the Reading Lists page shows them.
+
+    Lists are shared: every user sees every list, and the read count is the
+    viewer's own.
+    """
+    from flask import g
+    from core.auth import filter_paths_for_user
+    from core.database import get_reading_list_matched_counts, get_reading_lists_page
+    from core.thumbnail_cache import can_thumbnail
+
+    page = _page_arg()
+    result = get_reading_lists_page(page=page, per_page=OPDS_PAGE_SIZE)
+    # get_reading_lists_page clamps a page past the end to the last one; here
+    # a page past the end is an empty feed, like every other feed.
+    lists = result['lists'] if page == result['page'] else []
+    matched = get_reading_list_matched_counts([lst['id'] for lst in lists])
+
+    # The card's cover is a comic, and a comic in a folder the user cannot read
+    # would 404 at /opds/cover: take the first cover they can.
+    user = getattr(g, 'current_user', None)
+    wanted = [{'path': p} for lst in lists for p in lst.get('covers') or []]
+    allowed = {i['path'] for i in filter_paths_for_user(user, wanted, key='path')}
+    cover_rows = rows_for_paths(sorted(allowed))
+
+    entries = []
+    for lst in lists:
+        total = lst.get('entry_count') or 0
+        href = url_for('opds.reading_list', list_id=lst['id'], _external=True)
+        entry = {
+            'id': generate_feed_id(f"/opds/reading-lists/{lst['id']}"),
+            'title': lst.get('name') or f"Reading list {lst['id']}",
+            'updated': atom_date(lst.get('created_at')) or get_timestamp(),
+            'type': 'navigation',
+            'href': href,
+            # The feed it opens lists issues, not more folders.
+            'link_kind': 'acquisition',
+            'content': (f"{lst.get('read_count') or 0} of {total} read"
+                        f" \u00b7 {matched.get(lst['id'], 0)} in library"),
+        }
+        for path in lst.get('covers') or []:
+            row = cover_rows.get(path)
+            if row and can_thumbnail(path):
+                entry['thumbnail_url'] = url_for('opds.cover', file_id=row['id'], _external=True)
+                entry['thumbnail_type'] = 'image/jpeg'
+                break
+        entries.append(entry)
+
+    return _feed_response(
+        entries,
+        feed_id=generate_feed_id('/opds/reading-lists'),
+        feed_title='Reading Lists',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.reading_lists', _external=True),
+        parent_url=url_for('opds.root', _external=True),
+        paging=_paging(result['total'], page, 'opds.reading_lists'),
+    )
+
+
+@opds_bp.route('/reading-lists/<int:list_id>')
+def reading_list(list_id):
+    """One reading list's issues, in the list's own order.
+
+    An entry with no file in the library is left out (a reader app has nothing
+    to open), and so is one in a folder the user cannot read.
+    """
+    from flask import g
+    from core.auth import filter_paths_for_user
+    from core.database import get_reading_list
+
+    lst = get_reading_list(list_id)
+    if not lst:
+        return Response("Reading list not found", status=404)
+
+    total = len(lst.get('entries') or [])
+    items, seen = [], set()
+    for position, entry in enumerate(lst.get('entries') or [], start=1):
+        path = _entry_path(entry)
+        # The same file twice would be two Atom entries with one id.
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        items.append({'path': path, 'position': position, 'entry': entry})
+    items = filter_paths_for_user(getattr(g, 'current_user', None), items, key='path')
+
+    page = _page_arg()
+    listed = []
+    for item in _page_slice(items, page):
+        path, entry = item['path'], item['entry']
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            size = os.path.getsize(path)
+        except (OSError, IOError):
+            size = 0
+        name = os.path.basename(path.replace('\\', '/'))
+        listed.append({
+            'name': name,
+            'path': path,
+            'size': size,
+            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
+            'title': issue_title({
+                'series': entry.get('series'),
+                'number': entry.get('issue_number'),
+                'name': name,
+                'path': path,
+            }),
+            'content': f"{item['position']} of {total} in {lst.get('name') or 'this list'}",
+        })
+
+    response = _feed_response(
+        _file_entries(listed),
+        feed_id=generate_feed_id(f'/opds/reading-lists/{list_id}'),
+        feed_title=lst.get('name') or 'Reading List',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.reading_list', list_id=list_id, _external=True),
+        parent_url=url_for('opds.reading_lists', _external=True),
+        paging=_paging(len(items), page, 'opds.reading_list', list_id=list_id),
     )
     # A list of issues even when it is empty.
     response.mimetype = OPDS_ACQUISITION_MIME

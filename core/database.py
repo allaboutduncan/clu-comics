@@ -12569,6 +12569,32 @@ def get_reading_lists_page(viewer_id=None, tags=None, sort=READING_LIST_DEFAULT_
         return empty
 
 
+def get_reading_list_matched_counts(list_ids):
+    """``{list_id: entries that have a file}`` for the given lists, in one
+    query. A list with none is absent."""
+    ids = [int(i) for i in list_ids or []]
+    if not ids:
+        return {}
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return {}
+            rows = conn.execute(
+                f"""
+                SELECT reading_list_id, COUNT(*)
+                FROM reading_list_entries
+                WHERE reading_list_id IN ({_in_placeholders(ids)})
+                  AND COALESCE(manual_override_path, matched_file_path) IS NOT NULL
+                GROUP BY reading_list_id
+                """,
+                ids,
+            ).fetchall()
+        return {row[0]: row[1] for row in rows}
+    except Exception as e:
+        app_logger.error(f"Error counting matched reading list entries: {e}")
+        return {}
+
+
 def get_reading_list_matching_ids(tags=None, query=None):
     """Every reading-list id carrying all of ``tags`` (and matching the search
     ``query``), on every page.

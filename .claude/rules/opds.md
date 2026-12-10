@@ -95,6 +95,18 @@ Things that look arbitrary and are not:
   live in `app.py` with a hand-kept copy in `tests/routes/conftest.py`. Callers
   apply the user's folder grants themselves, on `file_path`. The feed is capped
   at `STACK_LIMIT`, like the web's full-page view.
+- **Reading lists are shared, their contents are per viewer**
+  (`/opds/reading-lists` → `/opds/reading-lists/<id>`). Every user sees every
+  list, as on the Reading Lists page (`get_reading_lists_page`, newest first);
+  the read count is the viewer's own. A list's feed follows the list's own
+  order and leaves out an entry with no file (a reader app has nothing to
+  open; the list's "N in library" count is where gaps show), an entry in a
+  folder the user cannot read, and a second entry for the same file (two Atom
+  entries would share an id). `manual_override_path` wins over
+  `matched_file_path`, as everywhere else. A list's cover is the first of its
+  covers the user may read, because `/opds/cover` would 404 on the others.
+  Titles come from the list entry's series and number, not from ComicInfo. The
+  feeds are read-only: no tags, sort options or bookmarking.
 - **`/opds/to-read` is the Want to Read list** (issues and folders the user
   marked), and is titled that way. It does not list bookmarked reading lists;
   their next unread issue is on the stack.
@@ -130,7 +142,8 @@ API's cover sorted differently from the reader.
   Changing it would change covers already cached on every install; leave it.
 
 Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`,
-`tests/routes/test_opds_navigation.py`, `tests/routes/test_opds_user_lists.py`, `TestSummaryColumn` in
+`tests/routes/test_opds_navigation.py`, `tests/routes/test_opds_user_lists.py`,
+`tests/routes/test_opds_reading_lists.py`, `TestSummaryColumn` in
 `tests/integration/test_database_file_index.py`, `tests/unit/test_comic_pages.py`,
 `tests/routes/test_reader_page_routes.py`, `TestPages` in
 `tests/routes/test_api_v1.py`.
