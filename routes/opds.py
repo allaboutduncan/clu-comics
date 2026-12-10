@@ -33,15 +33,24 @@ Things that look arbitrary and are not:
   metadata mode use). They list ``.cbz``/``.cbr`` only, and a CBR carries no
   metadata until it is converted, because the scanner reads zips. Folder
   browse still lists everything.
-- **Fetching a page records nothing.** Reader apps fetch pages ahead of the one
-  on screen, so a fetch is not evidence of reading. The feed reports the saved
-  position (``pse:lastRead``); it is written only by CLU's reader and
+- **Fetching a page records no position.** Reader apps fetch pages ahead of the
+  one on screen, so a fetch does not say where the reader is. The feed reports
+  the saved position (``pse:lastRead``); it is written only by CLU's reader and
   ``PUT /api/v1/progress``.
+- **Finishing an issue is inferred** (``core/opds_completion.py``), because
+  OPDS gives an app no way to report it: a fetch at the web reader's finish
+  line, at a reading pace, marks the issue read. ``OPDS_MARK_READ`` turns it
+  off.
 """
 
 from flask import Blueprint, render_template, request, url_for, Response
-from core import comic_pages
-from core.database import get_to_read_items, get_libraries
+from core import comic_pages, opds_completion
+from core.comicinfo import read_credits
+from core.database import (
+    get_to_read_items, get_libraries, clear_stats_cache_prefix, current_user_id,
+    delete_reading_position, is_issue_read, mark_issue_read,
+)
+from core.settings import get_bool
 from core.app_logging import app_logger
 from core.auth_throttle import (
     SCOPE_OPDS, SCOPE_TOKEN, client_address, throttle as auth_throttle,
@@ -1080,6 +1089,33 @@ def _served_row(file_id):
     return row
 
 
+def _note_stream_fetch(path, page, page_count):
+    """Mark the issue read when this fetch means the user finished it.
+
+    The decision is ``core.opds_completion``'s. The bookkeeping is the web
+    reader's for a finished comic (the read with its credits, the user's
+    Insights caches, the bookmark), without a session, a time or a Metron
+    scrobble: those would be invented. An issue already read is left alone, so
+    re-reading does not move its date. Nothing here may fail the page.
+    """
+    try:
+        if not get_bool("OPDS_MARK_READ"):
+            return
+        user_id = current_user_id()
+        if not opds_completion.note_fetch(user_id, path, page, page_count):
+            return
+        if is_issue_read(path):
+            return
+        credits, _ = read_credits(path)
+        if not mark_issue_read(path, page_count=page_count, **credits):
+            return
+        clear_stats_cache_prefix(f"u{user_id}:")
+        delete_reading_position(path)
+        app_logger.info(f"OPDS: marked as read after it was streamed to the end: {path}")
+    except Exception as e:
+        app_logger.warning(f"OPDS: could not mark {path} as read: {e}")
+
+
 @opds_bp.route('/stream/<int:file_id>')
 def stream(file_id):
     """One page of a comic (OPDS-PSE). ``page`` is zero-based; ``width`` is the
@@ -1096,7 +1132,8 @@ def stream(file_id):
     path = row['path']
     try:
         data, mimetype = comic_pages.read_page(path, page)
-        note_page_count(row, comic_pages.page_count(path))
+        page_count = comic_pages.page_count(path)
+        note_page_count(row, page_count)
     except (comic_pages.UnsupportedFormat, comic_pages.PageOutOfRange):
         return _not_found()
     except comic_pages.PageUnreadable:
@@ -1112,6 +1149,7 @@ def stream(file_id):
         max_width=comic_pages.clamp_width(request.args.get('width')),
         allowed_types=PSE_IMAGE_TYPES,
     )
+    _note_stream_fetch(path, page, page_count)
     response = Response(data, mimetype=mimetype)
     response.headers['Cache-Control'] = f'private, max-age={comic_pages.PAGE_MAX_AGE}'
     return response

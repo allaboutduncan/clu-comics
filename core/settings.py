@@ -58,6 +58,10 @@ SETTINGS_SCHEMA = {
     "ENABLE_DEBUG_LOGGING": _s("enable_debug_logging", _B, False, "system"),
     "ENABLE_METADATA_SCAN": _s("enable_metadata_scan", _B, True, "system"),
     "METADATA_SCAN_THREADS": _s("metadata_scan_threads", _I, 2, "system"),
+    # Mark an issue read when an OPDS reader app streams it to the end. OPDS
+    # has no progress report, so it is inferred (core/opds_completion.py).
+    # Never in an ini.
+    "OPDS_MARK_READ": _s("opds_mark_read", _B, True, "system"),
     # comicinfo
     "XML_YEAR": _s("xml_year", _B, False, "metadata"),
     "XML_MARKDOWN": _s("xml_markdown", _B, False, "metadata"),

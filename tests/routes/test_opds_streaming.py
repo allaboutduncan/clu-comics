@@ -28,9 +28,12 @@ from core.database import (
     create_api_token,
     create_user,
     get_db_connection,
+    get_issue_read_date,
     get_libraries,
     get_reading_position,
     get_user_by_username,
+    is_issue_read,
+    mark_issue_read,
     save_reading_position,
     set_user_folders,
     set_user_libraries,
@@ -322,8 +325,9 @@ class TestStream:
     def test_a_page_is_private_and_short_lived(self, client, lib, users):
         assert self._page(client, users, lib, 0).headers["Cache-Control"] == "private, max-age=300"
 
-    def test_fetching_pages_records_no_progress(self, client, lib, users):
-        """A reader app prefetches; a fetch is not evidence of reading."""
+    def test_fetching_pages_records_no_position(self, client, lib, users):
+        """A reader app prefetches; a fetch says nothing about the page on
+        screen. (Completion is inferred separately: TestInferredCompletion.)"""
         for page in range(3):
             self._page(client, users, lib, page)
         assert get_reading_position(lib.issue, user_id=users.reader_id) is None
@@ -346,6 +350,73 @@ class TestStream:
         with open(lib.issue, "wb") as fh:
             fh.write(b"this is not a zip archive at all")
         assert self._page(client, users, lib, 0).status_code == 500
+
+
+class TestInferredCompletion:
+    """OPDS cannot report progress, so an issue streamed to the finish line at
+    a reading pace is marked read. The fixture issue has three pages, so its
+    finish line is the last one."""
+
+    @pytest.fixture(autouse=True)
+    def _tracker(self):
+        from core import opds_completion
+        opds_completion.reset()
+        yield
+        opds_completion.reset()
+
+    @pytest.fixture
+    def paced(self, monkeypatch):
+        """Every fetch counts as reading pace."""
+        from core import opds_completion
+        monkeypatch.setattr(opds_completion, "MIN_SECONDS_PER_PAGE", 0)
+
+    def _read(self, client, users, lib, pages=(0, 1, 2)):
+        return [client.get(f"/opds/stream/{lib.issue_id}", headers=users.reader,
+                           query_string={"page": p}) for p in pages]
+
+    def test_a_paced_read_marks_the_issue_read(self, client, lib, users, paced):
+        save_reading_position(lib.issue, 2, 3, user_id=users.reader_id)
+        assert all(r.status_code == 200 for r in self._read(client, users, lib))
+        assert is_issue_read(lib.issue, user_id=users.reader_id)
+        assert not is_issue_read(lib.issue, user_id=users.owner_id)
+        assert get_reading_position(lib.issue, user_id=users.reader_id) is None
+
+    def test_a_bulk_grab_marks_nothing(self, client, lib, users):
+        """An app caching the issue for offline reading fetches it in a moment."""
+        self._read(client, users, lib)
+        assert not is_issue_read(lib.issue, user_id=users.reader_id)
+
+    def test_stopping_short_marks_nothing(self, client, lib, users, paced):
+        self._read(client, users, lib, pages=(0, 1))
+        assert not is_issue_read(lib.issue, user_id=users.reader_id)
+
+    def test_the_setting_turns_it_off(self, client, lib, users, paced):
+        from core import settings
+        assert settings.set_setting("OPDS_MARK_READ", False)
+        settings.invalidate()
+        try:
+            self._read(client, users, lib)
+            assert not is_issue_read(lib.issue, user_id=users.reader_id)
+        finally:
+            settings.invalidate()
+
+    def test_an_issue_already_read_keeps_its_date(self, client, lib, users, paced):
+        mark_issue_read(lib.issue, read_at="2020-01-01T00:00:00", user_id=users.reader_id)
+        before = get_issue_read_date(lib.issue, user_id=users.reader_id)
+        self._read(client, users, lib)
+        assert get_issue_read_date(lib.issue, user_id=users.reader_id) == before
+
+    def test_a_marking_failure_still_serves_the_page(self, client, lib, users, paced,
+                                                     monkeypatch):
+        import routes.opds as opds
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(opds, "mark_issue_read", boom)
+        responses = self._read(client, users, lib)
+        assert [r.status_code for r in responses] == [200, 200, 200]
+        assert responses[0].data == PAGE_ONE
 
 
 class TestFolderGrants:
