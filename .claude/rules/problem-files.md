@@ -446,6 +446,38 @@ Things that look arbitrary and are not:
   "Aquaman / Jabberjaw Special" one-shots) carries one series/number/year across
   different comics; a tag that contradicts the filename is a tagging problem, not
   a duplicate. A blank year is not a wildcard.
+- **A likely group is verified from evidence the scan stored, never by opening
+  a file** (#837). The grouping runs on every page load, so `file_health`
+  carries `page_count`, `page_sig`, `page_crcs` (the page images' sorted
+  `(CRC-32, size)` pairs from the zip directory, image entries only, so a copy
+  with a ComicInfo.xml added keeps its signature) and `cover_hashes`
+  (`cover_hash.cover_hashes_from_zip`, the 64-bit pHash of the page the
+  thumbnail shows). `collect_evidence` fills them while `inspect_archive` has
+  the archive open, for a passing ZIP only. `_store_health` writes them with
+  the row; it never keeps the old row's. `_evidence_pass` backfills rows from
+  before the columns existed with a directory-and-cover read that leaves
+  `checked_at` alone. The blobs are read only for members of likely groups,
+  and the evidence is in the cache fingerprint.
+  `_pair_evidence` gives `same` (shared pages ≥ half the smaller copy and more
+  than one, because scanner credit pages repeat across releases; or cover
+  within `COVER_SAME_DISTANCE` **and** a similar page count, because a trade
+  and its first issue share a cover), `different` (cover beyond
+  `COVER_DIFFERENT_DISTANCE` and no shared page), else `unknown`. No shared
+  CRC proves nothing on its own: a re-scan shares none. A group is `verified`
+  if any pair is the same, `different_covers` if every pair is different,
+  else `unverified` (CBR/PDF, damaged, not scanned yet). `different_covers`
+  is named for what was measured, not called a mis-tag: a variant cover lands
+  there too. Such a group is listed last, reclaims nothing, and is left out of
+  `count_duplicates` and so the score and the badge (`duplicate_counts` returns
+  it third). `id`, `key` and `members_sig` do not depend on any of it, so
+  dismissals made before the evidence existed still apply. The cut-offs are
+  Metron's matching figures, provisional until calibrated with
+  `tools/duplicate_evidence.py`. Nothing acts on a verdict by itself.
+- **The keeper order is undamaged, superset, tagged, cbz, larger, newer**
+  (`_keeper_scores`), and `keep_reason` is the first rule that separates the
+  keeper from the runner-up. "Superset" is claimed only when every member has
+  a page set. The page never skips its confirmation for a copy the scan
+  called different.
 - **A dismissed group is keyed on its member set**, so a new copy re-opens it.
   There are two kinds (`duplicate_dismissals.until_scan`). *Not duplicates* is
   for good. *Dismiss* means "I sorted it out elsewhere", for example in the

@@ -125,3 +125,23 @@ class TestCoverHashes:
         assert cover_hash.cover_hashes(_cbz(tmp_path / "a.cbz", [("x.txt", None)])) == []
         assert cover_hash.cover_hashes(str(tmp_path / "gone.cbz")) == []
         assert cover_hash.cover_hashes(str(tmp_path / "book.pdf")) == []
+
+
+class TestCoverHashesFromZip:
+    """The library health scan hashes the cover from the archive it has open."""
+
+    def test_matches_the_path_based_hash(self, tmp_path):
+        path = _cbz(tmp_path / "a.cbz", [
+            ("002.png", _draw("rings")),
+            ("__MACOSX/000.png", _draw("rings")),
+            ("001.png", _draw("blocks")),
+        ])
+        with zipfile.ZipFile(path) as zf:
+            assert cover_hash.cover_hashes_from_zip(zf) == cover_hash.cover_hashes(path)
+            assert cover_hash.cover_hashes_from_zip(zf) == [IMAGEHASH["blocks"]]
+
+    def test_never_raises(self, tmp_path):
+        for entries in ([("001.png", None)], [("x.txt", None)]):
+            path = _cbz(tmp_path / "b.cbz", entries)
+            with zipfile.ZipFile(path) as zf:
+                assert cover_hash.cover_hashes_from_zip(zf) == []

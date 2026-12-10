@@ -85,8 +85,13 @@ def _health(conn, path):
 
 @pytest.fixture(autouse=True)
 def _reachable_library(library):
+    # A stop request outlives the scan it was made for (only claim_scan clears
+    # it), and the tests that make one share a worker with tests that call
+    # run_batch directly.
+    lh._stop_event.clear()
     with patch("helpers.library.get_library_roots", return_value=[str(library)]):
         yield
+    lh._stop_event.clear()
 
 
 class TestInspectArchive:
@@ -301,10 +306,10 @@ class TestRollingBatch:
             _index(store, p)
         real = lh.check_file
 
-        def check(path):
+        def check(path, **kw):
             if os.path.dirname(path) == str(bad):
                 raise PermissionError(13, "Permission denied", path)
-            return real(path)
+            return real(path, **kw)
 
         with patch.object(lh, "check_file", side_effect=check):
             stats = lh.run_batch(50, 90)
@@ -318,9 +323,9 @@ class TestRollingBatch:
             # the four that were never tried, and nothing else is held up.
             tried = []
 
-            def check_again(path):
+            def check_again(path, **kw):
                 tried.append(path)
-                return check(path)
+                return check(path, **kw)
 
             with patch.object(lh, "check_file", side_effect=check_again):
                 again = lh.run_batch(50, 90)
@@ -390,11 +395,11 @@ class TestRollingBatch:
         real = lh.check_file
         calls = []
 
-        def check(path):
+        def check(path, **kw):
             calls.append(path)
             if len(calls) == 4:
                 raise RuntimeError("boom")
-            return real(path)
+            return real(path, **kw)
 
         with patch.object(lh, "check_file", side_effect=check):
             stats = lh.run_batch(50, 90)
@@ -416,9 +421,9 @@ class TestRollingBatch:
         try:
             real = lh.check_file
 
-            def check(path):
+            def check(path, **kw):
                 lh.request_stop()
-                return real(path)
+                return real(path, **kw)
 
             with patch.object(lh, "check_file", side_effect=check):
                 stats = lh.run_batch(50, 90)
@@ -1482,9 +1487,9 @@ class TestScanStages:
         try:
             real = lh.check_file
 
-            def check(path):
+            def check(path, **kw):
                 lh.request_stop()
-                return real(path)
+                return real(path, **kw)
 
             with patch.object(lh, "check_file", side_effect=check), \
                     patch("core.series_json_check.scan_library") as walk:
@@ -1673,3 +1678,285 @@ class TestUnreadableFoldersAreNotEmpty:
             stats = scan_library()
         assert stats["cleared"] == 0
         assert get_problem(listed, pf.SOURCE_SERIES_JSON) is not None
+
+
+# ---------------------------------------------------------------------------
+# Content evidence for duplicate verification (#837)
+# ---------------------------------------------------------------------------
+
+def _page(seed, size=(64, 96), fmt="PNG", quality=90):
+    """A deterministic page image as bytes. One seed, one picture."""
+    import io
+    import random
+
+    from PIL import Image
+
+    rnd = random.Random(seed)
+    small = Image.new("L", (8, 12))
+    small.putdata([rnd.randrange(256) for _ in range(96)])
+    img = small.resize(size, Image.Resampling.BICUBIC).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, fmt, quality=quality)
+    return buf.getvalue()
+
+
+def _comic(path, seeds, extra=None, ext="png", **page_kw):
+    """A CBZ whose pages are real images, one per seed, in order."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        for i, seed in enumerate(seeds):
+            data = seed if isinstance(seed, bytes) else _page(seed, **page_kw)
+            zf.writestr(zipfile.ZipInfo(f"p{i:03d}.{ext}", date_time=(2020, 1, 1, 0, 0, 0)), data)
+        for name, data in (extra or {}).items():
+            zf.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+    return str(path)
+
+
+_TAG = {"ci_series": "Batman", "ci_number": "1", "ci_year": 2016, "ci_publisher": "DC"}
+
+
+def _tagged_pair(store, library, seeds_a, seeds_b, kw_a=None, kw_b=None):
+    """Two copies in two folders that the tags and names call one issue."""
+    a = _comic(str(library / "a" / "Batman 001 (2016).cbz"), seeds_a, **(kw_a or {}))
+    b = _comic(str(library / "b" / "Batman 001 (2016).cbz"), seeds_b, **(kw_b or {}))
+    _index(store, a, **_TAG)
+    _index(store, b, **_TAG)
+    return a, b
+
+
+def _only_likely():
+    found = lh.find_duplicates()
+    assert len(found["likely"]) == 1, found
+    return found["likely"][0]
+
+
+class TestEvidenceIsCollected:
+    def test_the_batch_stores_pages_and_cover(self, store, library):
+        p = _comic(str(library / "Solo 001.cbz"), [1, 2, 3])
+        _index(store, p)
+        lh.run_batch(50, 90)
+        row = _health(store, p)
+        assert row["page_count"] == 3
+        assert row["page_sig"] and len(row["page_crcs"]) == 3 * 8
+        assert len(row["cover_hashes"]) == 16
+        assert row["evidence_version"] == lh.EVIDENCE_VERSION
+
+    def test_a_comicinfo_does_not_change_the_page_signature(self, store, library):
+        """CLU rewrites the archive to tag it: the bytes differ, the pages do not."""
+        a = _comic(str(library / "Plain 001.cbz"), [1, 2, 3])
+        b = _comic(str(library / "Tagged 001.cbz"), [1, 2, 3],
+                   extra={"ComicInfo.xml": b"<ComicInfo/>", "__MACOSX/._p000.png": b"junk"})
+        _index(store, a)
+        _index(store, b)
+        lh.run_batch(50, 90)
+        ra, rb = _health(store, a), _health(store, b)
+        assert ra["content_hash"] != rb["content_hash"]
+        assert ra["page_sig"] == rb["page_sig"]
+        assert rb["page_count"] == 3
+
+    def test_pages_that_are_not_images_still_pass_with_no_cover(self, store, library):
+        p = _good_cbz(library / "Fake 001.cbz")
+        _index(store, p)
+        lh.run_batch(50, 90)
+        row = _health(store, p)
+        assert row["status"] == "ok" and row["cover_hashes"] is None
+        assert row["page_count"] == 2 and row["page_sig"]
+        assert list_problems() == []
+
+    def test_a_damaged_archive_has_no_evidence(self, store, library):
+        p = _corrupt_cbz(library / "Bad 001.cbz")
+        _index(store, p)
+        lh.run_batch(50, 90)
+        row = _health(store, p)
+        assert row["status"] == "damaged"
+        assert row["page_sig"] is None and row["evidence_version"] is None
+
+    def test_recheck_stores_it_and_a_rename_carries_it(self, store, library):
+        p = _comic(str(library / "Solo 001.cbz"), [1, 2])
+        _index(store, p)
+        assert lh.recheck_file(p)[0] is True
+        sig = _health(store, p)["page_sig"]
+        assert sig
+        new = str(library / "Solo 001 (2016).cbz")
+        assert lh.follow_member_rename(p, new)
+        assert _health(store, new)["page_sig"] == sig
+
+
+class TestEvidencePass:
+    def _forget_evidence(self, store):
+        store.execute(
+            "UPDATE file_health SET page_count = NULL, page_sig = NULL, page_crcs = NULL, "
+            "cover_hashes = NULL, evidence_version = NULL"
+        )
+        store.commit()
+
+    def test_old_rows_are_filled_without_a_recheck(self, store, library):
+        paths = [_comic(str(library / f"Old {i:03d}.cbz"), [i, i + 50]) for i in range(3)]
+        for p in paths:
+            _index(store, p)
+        lh.run_batch(50, 90)
+        self._forget_evidence(store)
+        before = {p: _health(store, p)["checked_at"] for p in paths}
+        with patch.object(lh, "check_file", side_effect=AssertionError("no full check")):
+            stats = lh.run_batch(50, 90)
+        assert stats["checked"] == 0 and stats["evidence"] == 3
+        for p in paths:
+            row = _health(store, p)
+            assert row["page_sig"] and row["evidence_version"] == lh.EVIDENCE_VERSION
+            assert row["checked_at"] == before[p]
+        assert lh.files_needing_evidence(50) == []
+
+    def test_an_archive_that_will_not_open_is_not_retried(self, store, library):
+        p = _comic(str(library / "Odd 001.cbz"), [1, 2])
+        _index(store, p)
+        lh.run_batch(50, 90)
+        self._forget_evidence(store)
+        with patch.object(lh, "collect_evidence", side_effect=zipfile.BadZipFile("nope")):
+            stats = lh.run_batch(50, 90)
+        assert stats["evidence"] == 0
+        row = _health(store, p)
+        assert row["page_sig"] is None and row["evidence_version"] == lh.EVIDENCE_VERSION
+        assert row["status"] == "ok"
+        assert lh.files_needing_evidence(50) == []
+
+    def test_cbr_and_damaged_rows_are_not_candidates(self, store, library):
+        cbr = str(library / "Rar 001.cbr")
+        open(cbr, "wb").write(b"Rar!" + b"x" * 64)
+        bad = _corrupt_cbz(library / "Bad 001.cbz")
+        _index(store, cbr)
+        _index(store, bad)
+        lh.run_batch(50, 90)
+        assert lh.files_needing_evidence(50) == []
+
+
+class TestPairEvidence:
+    def _side(self, pages, covers=("0" * 16,), count=None):
+        pages = frozenset((n, 100) for n in pages)
+        return {"pages": pages, "page_count": count or len(pages), "covers": list(covers)}
+
+    def test_a_superset_is_the_same_comic(self):
+        pair = lh._pair_evidence(self._side(range(20)), self._side(range(22)))
+        assert pair["verdict"] == "same" and pair["shared_pages"] == 20
+
+    def test_one_shared_page_is_not_enough(self):
+        """A scanner's credit page is in every release it made."""
+        far = "f" * 16
+        pair = lh._pair_evidence(self._side([1, 2, 3, 99]), self._side([4, 5, 6, 99], covers=(far,)))
+        assert pair["shared_pages"] == 1
+        assert pair["verdict"] == "unknown"
+
+    def test_same_cover_needs_a_similar_length(self):
+        issue = self._side(range(0, 24))
+        rescan = self._side(range(100, 125))
+        trade = self._side(range(200, 380))
+        assert lh._pair_evidence(issue, rescan)["verdict"] == "same"
+        assert lh._pair_evidence(issue, trade)["verdict"] == "unknown"
+
+    def test_different_cover_and_no_shared_page_is_different(self):
+        pair = lh._pair_evidence(self._side([1, 2]), self._side([3, 4], covers=("f" * 16,)))
+        assert pair["verdict"] == "different" and pair["cover_distance"] == 64
+
+    def test_a_mid_range_cover_distance_claims_nothing(self):
+        mid = f"{(1 << 13) - 1:016x}"  # 13 bits: above "same", not above "different"
+        pair = lh._pair_evidence(self._side([1, 2]), self._side([3, 4], covers=(mid,)))
+        assert pair["cover_distance"] == 13 and pair["verdict"] == "unknown"
+
+    def test_no_evidence_on_one_side_is_unknown(self):
+        assert lh._pair_evidence(self._side([1, 2]), {})["verdict"] == "unknown"
+
+
+class TestLikelyGroupsAreVerified:
+    def test_shared_pages_verify_and_the_superset_is_kept(self, store, library):
+        a, b = _tagged_pair(store, library, [1, 2, 3, 4], [1, 2, 3, 4, 5])
+        store.execute("UPDATE file_index SET has_comicinfo = 1 WHERE path = ?", (a,))
+        store.commit()
+        lh.run_batch(50, 90)
+        g = _only_likely()
+        assert g["verification"] == "verified"
+        assert g["evidence"]["pairs"][0]["shared_pages"] == 4
+        # The superset outranks "tagged": tags can be written again, pages cannot.
+        assert g["keep_suggestion"] == b
+        assert "every page of the other copy, plus 1" in g["keep_reason"]
+        assert g["wasted_bytes"] == os.path.getsize(a)
+        assert lh.duplicate_counts() == (0, 1, 0)
+
+    def test_a_group_is_unverified_until_the_scan_has_seen_it(self, store, library):
+        _tagged_pair(store, library, [1, 2], [1, 2, 3])
+        g = _only_likely()
+        assert g["verification"] == "unverified"
+        assert "not checked" in g["evidence"]["summary"].lower()
+        lh.run_batch(50, 90)
+        # Same paths, same hashes as far as the old fingerprint went: the
+        # grouping must still be derived again.
+        assert _only_likely()["verification"] == "verified"
+
+    def test_different_covers_are_not_counted_as_duplicates(self, store, library):
+        a, b = _tagged_pair(store, library, [1, 2, 3], [11, 12, 13])
+        lh.run_batch(50, 90)
+        g = _only_likely()
+        assert g["evidence"]["pairs"][0]["cover_distance"] > lh.COVER_DIFFERENT_DISTANCE
+        assert g["verification"] == "different_covers"
+        assert g["wasted_bytes"] == 0
+        assert {m["match"] for m in g["members"]} == {"keeper", "different"}
+        assert lh.duplicate_counts() == (0, 0, 1)
+        assert lh.count_duplicates() == (0, 0)
+
+    def test_the_same_cover_rescanned_verifies_on_cover_and_length(self, store, library):
+        _tagged_pair(
+            store, library, [1, 2, 3], [1, 22, 23],
+            kw_b={"fmt": "JPEG", "ext": "jpg", "quality": 60},
+        )
+        lh.run_batch(50, 90)
+        g = _only_likely()
+        pair = g["evidence"]["pairs"][0]
+        assert pair["shared_pages"] == 0
+        assert pair["cover_distance"] <= lh.COVER_SAME_DISTANCE
+        assert g["verification"] == "verified"
+
+    def test_a_cbr_copy_leaves_the_group_unverified(self, store, library):
+        a = _comic(str(library / "a" / "Batman 001 (2016).cbz"), [1, 2])
+        os.makedirs(library / "b")
+        b = str(library / "b" / "Batman 001 (2016).cbr")
+        open(b, "wb").write(b"Rar!" + b"y" * 64)
+        _index(store, a, **_TAG)
+        _index(store, b, **_TAG)
+        lh.run_batch(50, 90)
+        g = _only_likely()
+        assert g["verification"] == "unverified"
+        assert "CBR" in g["evidence"]["summary"]
+        assert lh.duplicate_counts() == (0, 1, 0)
+
+    def test_three_copies_flag_the_odd_one_out(self, store, library):
+        paths = {}
+        for folder, seeds in (("a", [1, 2, 3, 4]), ("b", [1, 2, 3, 4, 5]), ("c", [31, 32, 33])):
+            paths[folder] = _comic(str(library / folder / "Batman 001 (2016).cbz"), seeds)
+            _index(store, paths[folder], **_TAG)
+        lh.run_batch(50, 90)
+        g = _only_likely()
+        assert g["verification"] == "verified"
+        assert g["keep_suggestion"] == paths["b"] or g["keep_suggestion"] == paths["a"]
+        match = {m["path"]: m["match"] for m in g["members"]}
+        assert match[paths["c"]] == "different"
+        # The odd one out is not space to reclaim.
+        assert g["wasted_bytes"] < sum(os.path.getsize(p) for p in paths.values()) \
+            - os.path.getsize(g["keep_suggestion"])
+
+    def test_a_dismissal_made_before_the_evidence_still_applies(self, store, library):
+        _tagged_pair(store, library, [1, 2], [1, 2, 3])
+        before = _only_likely()
+        assert lh.dismiss_group(before["id"], dismissed=True)["success"]
+        lh.run_batch(50, 90)
+        assert lh.find_duplicates()["likely"] == []
+        after = lh.find_duplicates(include_dismissed=True)["likely"][0]
+        assert after["dismissed"] is True and after["verification"] == "verified"
+        assert (after["id"], after["key"]) == (before["id"], before["key"])
+
+    def test_an_exact_group_gives_its_keep_reason_too(self, store, library):
+        a = _good_cbz(library / "Same 001.cbz")
+        b = _good_cbz(library / "Same 001 (1).cbz")
+        _index(store, a, has_comicinfo=1)
+        _index(store, b)
+        lh.run_batch(50, 90)
+        g = lh.find_duplicates()["exact"][0]
+        assert g["verification"] is None and g["evidence"] is None
+        assert g["keep_suggestion"] == a and g["keep_reason"] == "It has ComicInfo tags"

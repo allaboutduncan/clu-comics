@@ -57,6 +57,7 @@ import json
 import os
 import re
 import sqlite3
+import struct
 import threading
 import time
 import zipfile
@@ -108,6 +109,20 @@ DEFERRED_RETRY_SECONDS = 6 * 3600
 MAX_SKIPPED_SCOPES = 20
 COVERAGE_CACHE_SECONDS = 60
 DEFAULT_DUPLICATE_PAGE = 100
+# Content evidence for duplicate verification (#837). Bump the version to have
+# the scan collect it again for every archive.
+EVIDENCE_VERSION = 1
+# The evidence pass reads a zip directory and one image, not the whole file,
+# so it may cover this many times the batch size in one run.
+EVIDENCE_BATCH_FACTOR = 5
+# Two covers this close (64-bit pHash, core/cover_hash.py) are one cover; above
+# the second figure they are different covers. Between the two nothing is
+# claimed. Provisional: the figures Metron cover matching uses, pending
+# calibration on real duplicate pairs (tools/duplicate_evidence.py).
+COVER_SAME_DISTANCE = 10
+COVER_DIFFERENT_DISTANCE = 16
+# A group this large is not compared pair by pair.
+MAX_VERIFIED_MEMBERS = 40
 MAX_DUPLICATE_PAGE = 500
 
 STATE_KEY = "library_health_state"
@@ -246,7 +261,50 @@ def hash_file(path):
     return h.hexdigest()
 
 
-def inspect_archive(path, data=None):
+def collect_evidence(zf):
+    """What an open ZIP holds, for telling two copies of a comic apart.
+
+    ``{page_count, page_sig, page_crcs, cover_hashes}``: the page images'
+    ``(CRC-32, uncompressed size)`` pairs straight from the zip directory (no
+    entry is decompressed), a signature of that set, and the cover's
+    perceptual hashes. Pages are image entries only, so a copy with a
+    ComicInfo.xml added has the same signature as one without. Never raises.
+    """
+    out = {"page_count": 0, "page_sig": None, "page_crcs": None, "cover_hashes": None}
+    try:
+        from core.comic_pages import is_page_name
+        from core.cover_hash import cover_hashes_from_zip
+
+        infos = [
+            i for i in zf.infolist()
+            if not i.is_dir() and is_page_name(i.filename)
+        ]
+        out["page_count"] = len(infos)
+        # An empty entry has CRC 0 whatever it was meant to be: no evidence.
+        pairs = sorted({
+            (i.CRC & 0xFFFFFFFF, i.file_size & 0xFFFFFFFF)
+            for i in infos if i.file_size
+        })
+        if pairs:
+            blob = b"".join(struct.pack("<II", crc, size) for crc, size in pairs)
+            out["page_crcs"] = blob
+            out["page_sig"] = hashlib.sha1(blob, usedforsecurity=False).hexdigest()
+        covers = cover_hashes_from_zip(zf)
+        if covers:
+            out["cover_hashes"] = ",".join(covers)
+    except Exception as e:
+        app_logger.debug(f"Library health: could not collect page evidence: {e}")
+    return out
+
+
+def _unpack_pages(blob):
+    """The ``(crc, size)`` set stored in ``file_health.page_crcs``, or None."""
+    if not blob or len(blob) % 8:
+        return None
+    return frozenset(struct.iter_unpack("<II", bytes(blob)))
+
+
+def inspect_archive(path, data=None, evidence=None):
     """``(status, error_class, error_message)`` for one archive.
 
     ``status`` is ``"ok"`` or ``"damaged"``. Only ZIP/CBZ is CRC-checked: CLU
@@ -256,6 +314,10 @@ def inspect_archive(path, data=None):
 
     ``data`` is the file's bytes when the caller has already read them
     (``check_file``), so the archive is checked without a second read.
+
+    ``evidence`` is a dict the caller wants filled with ``collect_evidence``
+    while the archive is open. It is filled only for an archive that passes:
+    a damaged file is "not verified", never compared.
     """
     lower = path.lower()
     if not lower.endswith(ZIP_EXTS):
@@ -280,6 +342,8 @@ def inspect_archive(path, data=None):
                 ]
                 if not pages:
                     return "damaged", CLASS_NO_PAGES, "Archive contains no page images"
+            if evidence is not None:
+                evidence.update(collect_evidence(zf))
     except OSError:
         raise
     except Exception as e:
@@ -289,13 +353,13 @@ def inspect_archive(path, data=None):
     return "ok", None, None
 
 
-def check_file(path):
+def check_file(path, evidence=None):
     """Hash and verify one file. Raises OSError when it cannot be read.
 
     Returns ``(digest, status, error_class, error_message)``. A ZIP no larger
     than ``SINGLE_READ_MAX_BYTES`` is read **once** and both the hash and the
     archive check run on that buffer; anything else is hashed in chunks and,
-    if it is an archive, opened again.
+    if it is an archive, opened again. ``evidence``: see ``inspect_archive``.
     """
     if path.lower().endswith(ZIP_EXTS):
         try:
@@ -306,10 +370,10 @@ def check_file(path):
             with open(path, "rb") as f:
                 data = f.read()
             digest = hashlib.md5(data, usedforsecurity=False).hexdigest()
-            status, cls, msg = inspect_archive(path, data=data)
+            status, cls, msg = inspect_archive(path, data=data, evidence=evidence)
             return digest, status, cls, msg
     digest = hash_file(path)
-    status, cls, msg = inspect_archive(path)
+    status, cls, msg = inspect_archive(path, evidence=evidence)
     return digest, status, cls, msg
 
 
@@ -321,14 +385,29 @@ def _index_signature(conn, path):
     return (row[0], row[1]) if row else None
 
 
-def _store_health(conn, path, digest, size, mtime, status):
+def _evidence_values(evidence):
+    """The five evidence columns for one row. ``{}``/None: never collected."""
+    if not evidence:
+        return (None, None, None, None, None)
+    return (
+        evidence.get("page_count"), evidence.get("page_sig"),
+        evidence.get("page_crcs"), evidence.get("cover_hashes"),
+        EVIDENCE_VERSION,
+    )
+
+
+def _store_health(conn, path, digest, size, mtime, status, evidence=None):
+    # The evidence is written with the row, never kept from the one it
+    # replaces: this runs when the file was read again, and what the old row
+    # said about its pages may no longer be true.
     conn.execute(
         """
         INSERT OR REPLACE INTO file_health
-            (path, content_hash, size, mtime, checked_at, status)
-        VALUES (?, ?, ?, ?, ?, ?)
+            (path, content_hash, size, mtime, checked_at, status,
+             page_count, page_sig, page_crcs, cover_hashes, evidence_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (path, digest, size, mtime, time.time(), status),
+        (path, digest, size, mtime, time.time(), status) + _evidence_values(evidence),
     )
 
 
@@ -349,8 +428,9 @@ def recheck_file(path):
         # Not a library file: the scan does not judge it, so neither does this.
         clear_problem(path, SOURCE_INTEGRITY)
         return True, "Files in WATCH and TARGET are not checked"
+    evidence = {}
     try:
-        digest, status, cls, msg = check_file(path)
+        digest, status, cls, msg = check_file(path, evidence=evidence)
     except OSError as e:
         record_problem(path, SOURCE_INTEGRITY, exc=e)
         return False, "Could not read the file"
@@ -362,7 +442,8 @@ def recheck_file(path):
                 if sig is None:
                     st = os.stat(path)
                     sig = (st.st_size, st.st_mtime)
-                _store_health(conn, path, digest, sig[0], sig[1], status)
+                _store_health(conn, path, digest, sig[0], sig[1], status,
+                              evidence=evidence)
                 conn.commit()
     except Exception as e:
         app_logger.error(f"Could not store health for {path}: {e}")
@@ -449,6 +530,118 @@ def files_needing_check(limit, recheck_days, exclude_roots=()):
     ]
 
 
+def files_needing_evidence(limit, exclude_roots=()):
+    """Healthy archives the scan has checked but holds no page evidence for.
+
+    Rows written before the evidence existed (or under an older
+    ``EVIDENCE_VERSION``). Only a row that is still trusted and passed: a
+    stale or damaged one gets its evidence, or none, from the full check.
+    """
+    from core.database import db_conn
+
+    sql = (
+        "SELECT f.path, f.size, f.modified_at FROM file_index f "
+        "JOIN file_health h ON h.path = f.path "
+        "WHERE f.type = 'file' AND " + _ext_clause("f.path", ZIP_EXTS) + " "
+        "AND h.status = 'ok' AND h.mtime IS f.modified_at AND h.size IS f.size "
+        "AND h.evidence_version IS NOT ? "
+    )
+    params = [EVIDENCE_VERSION]
+    for root in exclude_roots:
+        for pattern in _like_under(root):
+            sql += "AND f.path NOT LIKE ? ESCAPE '\\' "
+            params.append(pattern)
+    sql += "ORDER BY h.checked_at ASC LIMIT ?"
+    params.append(limit)
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return []
+            rows = conn.execute(sql, params).fetchall()
+    except Exception as e:
+        app_logger.error(f"Library health: could not list files needing evidence: {e}")
+        return []
+    match = _staging_matcher()
+    return [
+        {"path": r[0], "size": r[1], "mtime": r[2]}
+        for r in rows if not match(r[0])
+    ]
+
+
+def _evidence_pass(conn, limit, exclude, roots, deadline, bump):
+    """Fill in page evidence for archives checked before it existed.
+
+    Reads the zip directory and the cover only: no hash, no CRC check, and
+    ``checked_at`` does not move, so the file's place in the re-check queue is
+    untouched. An archive that will not open is stamped with no evidence (the
+    next full check owns that verdict) so it is not tried again every run.
+    Ten unreadable files in a row are a place, as in the batch: they are left
+    unstamped and that folder is left out of the rest of the pass.
+    Returns the number of rows filled in.
+    """
+    done = skipped = 0
+    remaining = limit
+    exclude = list(exclude)
+    held = []
+    seen = set()  # a re-query can return rows whose update is not committed yet
+
+    def store(item, evidence):
+        conn.execute(
+            "UPDATE file_health SET page_count = ?, page_sig = ?, page_crcs = ?, "
+            "cover_hashes = ?, evidence_version = ? "
+            "WHERE path = ? AND size IS ? AND mtime IS ?",
+            _evidence_values(evidence)[:4] + (EVIDENCE_VERSION,)
+            + (item["path"], item["size"], item["mtime"]),
+        )
+        bump()
+
+    while remaining > 0:
+        todo = files_needing_evidence(remaining, exclude)
+        if not todo:
+            break
+        rerouted = False
+        for item in todo:
+            if _stop_event.is_set() or time.monotonic() > deadline:
+                remaining = 0
+                break
+            remaining -= 1
+            if item["path"] in seen:
+                continue
+            seen.add(item["path"])
+            try:
+                with zipfile.ZipFile(item["path"]) as zf:
+                    evidence = collect_evidence(zf)
+            except OSError:
+                held.append(item)
+                if len(held) < MAX_CONSECUTIVE_IO_ERRORS:
+                    continue
+                scope = _streak_scope([h["path"] for h in held], roots)
+                held.clear()
+                if scope is None or skipped >= MAX_SKIPPED_SCOPES:
+                    remaining = 0
+                else:
+                    exclude.append(scope)
+                    skipped += 1
+                    rerouted = True
+                break
+            except Exception as e:
+                app_logger.debug(
+                    f"Library health: no page evidence for {item['path']}: {e}"
+                )
+                evidence = None
+            for h in held:
+                store(h, None)
+            held.clear()
+            store(item, evidence)
+            if evidence:
+                done += 1
+        if not rerouted:
+            break
+    for h in held:
+        store(h, None)
+    return done
+
+
 def _open_integrity_paths():
     """Paths that have an ``integrity`` row now, or None if that cannot be read.
 
@@ -504,7 +697,7 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
     stats = {
         "checked": 0, "damaged": 0, "unreadable": 0, "missing": 0,
         "deferred": 0, "aborted": False, "stopped": False, "cleared": 0,
-        "skipped": [],
+        "skipped": [], "evidence": 0,
     }
     started = time.monotonic()
     vanished = []
@@ -528,10 +721,13 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                     conn.commit()
                     pending_commit["n"], pending_commit["at"] = 0, time.monotonic()
 
-            def stamp(path, size, mtime, digest, status):
-                _store_health(conn, path, digest, size, mtime, status)
+            def bump():
                 pending_commit["n"] += 1
                 commit()
+
+            def stamp(path, size, mtime, digest, status, evidence=None):
+                _store_health(conn, path, digest, size, mtime, status, evidence=evidence)
+                bump()
 
             def ledger(fn, *args, **kwargs):
                 # The ledger writes on its own connection. Holding this one's
@@ -552,7 +748,8 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                 the stamp would hide the file from every scan for
                 ``recheck_days`` with its damage recorded nowhere.
                 """
-                path, size, mtime, digest, status, cls, msg, exc = item
+                path, size, mtime, digest, status, cls, msg, exc = item[:8]
+                evidence = item[8] if len(item) > 8 else None
                 if exc is not None:
                     if ledger(record_problem, path, SOURCE_INTEGRITY, exc=exc):
                         stats["unreadable"] += 1
@@ -567,7 +764,7 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                             stats["cleared"] += 1
                         if open_rows is not None:
                             open_rows.discard(path)
-                    stamp(path, size, mtime, digest, status)
+                    stamp(path, size, mtime, digest, status, evidence=evidence)
                 else:
                     if ledger(record_problem, path, SOURCE_INTEGRITY,
                               error_class=cls, error_message=msg):
@@ -607,8 +804,9 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                             )
                         seen += 1
                         remaining -= 1
+                        evidence = {}
                         try:
-                            digest, status, cls, msg = check_file(path)
+                            digest, status, cls, msg = check_file(path, evidence=evidence)
                         except FileNotFoundError:
                             parent = os.path.dirname(path)
                             if parent and os.path.isdir(parent):
@@ -643,7 +841,8 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                             for h in held:
                                 settle(h)
                             held.clear()
-                            settle((path, item["size"], item["mtime"], digest, status, cls, msg, None))
+                            settle((path, item["size"], item["mtime"], digest, status, cls, msg,
+                                    None, evidence))
                             continue
                         if len(held) < MAX_CONSECUTIVE_IO_ERRORS:
                             continue
@@ -683,6 +882,14 @@ def run_batch(limit, recheck_days, time_budget=DEFAULT_TIME_BUDGET, op_id=None):
                 for h in held:
                     settle(h)
                 held.clear()
+                # Archives checked before page evidence existed get it from a
+                # much lighter read, in what is left of this run's time.
+                if not (stats["stopped"] or stats["aborted"]):
+                    commit(force=True)
+                    stats["evidence"] = _evidence_pass(
+                        conn, max(1, limit) * EVIDENCE_BATCH_FACTOR, exclude, roots,
+                        started + time_budget, bump,
+                    )
             finally:
                 # Whatever ends the batch, the results made so far are kept:
                 # each one is a file that does not have to be read again.
@@ -1146,17 +1353,209 @@ def _members_sig(paths):
     return _sha("\n".join(sorted(paths)))
 
 
-def _suggest_keeper(members):
-    """The copy to keep: undamaged, tagged, a .cbz, bigger, newer -- in that order."""
-    def score(m):
+def _keeper_scores(members, pages=None):
+    """One comparable tuple per member, in the order the keeper is chosen by."""
+    pages = pages or {}
+    sets = [pages.get(m["path"]) for m in members]
+    known = all(sets)
+
+    def score(i, m):
+        mine = sets[i]
+        superset = known and all(
+            mine >= other for j, other in enumerate(sets) if j != i
+        )
         return (
             m.get("status") != "damaged",
+            bool(superset),
             bool(m.get("has_comicinfo")),
             m["path"].lower().endswith(".cbz"),
             m.get("size") or 0,
             m.get("modified_at") or 0,
         )
-    return max(members, key=score)["path"]
+    return [score(i, m) for i, m in enumerate(members)]
+
+
+def _suggest_keeper(members, pages=None):
+    """The copy to keep: undamaged, holding every page the others hold, tagged,
+    a .cbz, bigger, newer -- in that order.
+
+    ``pages`` is ``{path: page set}`` where the scan has stored one; "holds
+    every page" is only claimed when every member has a set.
+    """
+    scores = _keeper_scores(members, pages)
+    best = max(range(len(members)), key=lambda i: scores[i])
+    return members[best]["path"]
+
+
+_KEEP_REASONS = (
+    "It is the undamaged copy",
+    None,  # superset: worded with the page count, below
+    "It has ComicInfo tags",
+    "It is a CBZ",
+    "It is the larger file",
+    "It is the newer file",
+)
+
+
+def _keep_reason(members, keeper, pages=None):
+    """Why ``keeper`` was suggested: the first rule that separates it from the
+    next best copy."""
+    pages = pages or {}
+    scores = _keeper_scores(members, pages)
+    idx = next(i for i, m in enumerate(members) if m["path"] == keeper)
+    others = [scores[i] for i in range(len(members)) if i != idx]
+    if not others:
+        return ""
+    runner_up = max(others)
+    for pos, (mine, theirs) in enumerate(zip(scores[idx], runner_up)):
+        if mine == theirs:
+            continue
+        if pos == 1:
+            extra = len(pages[keeper]) - max(
+                len(pages[m["path"]]) for m in members if m["path"] != keeper
+            )
+            what = "the other copy" if len(members) == 2 else "the other copies"
+            return (
+                f"It contains every page of {what}"
+                + (f", plus {extra} more" if extra > 0 else "")
+            )
+        return _KEEP_REASONS[pos]
+    return "The copies rank the same; this is the first by path"
+
+
+def _pair_evidence(a, b):
+    """Compare two copies on what the scan stored about their content.
+
+    ``a``/``b`` are ``{pages, page_count, covers}``. Returns ``{verdict,
+    shared_pages, smaller, page_counts, cover_distance}`` with ``verdict`` one of:
+
+    - ``same``: they share at least half the pages of the smaller copy (and
+      more than one: scanner credit pages repeat across unrelated releases),
+      or their covers match *and* they are about the same length. A cover on
+      its own proves little: a trade and its first issue share one.
+    - ``different``: the covers clearly differ and no page is shared. Named
+      for what it is; a variant cover of the same issue lands here too.
+    - ``unknown``: evidence is missing on either side, or says neither.
+    """
+    from core.cover_hash import hamming
+
+    out = {
+        "verdict": "unknown", "shared_pages": None, "smaller": None,
+        "page_counts": [a.get("page_count"), b.get("page_count")],
+        "cover_distance": None,
+    }
+    pa, pb = a.get("pages"), b.get("pages")
+    if pa and pb:
+        shared = len(pa & pb)
+        smaller = min(len(pa), len(pb))
+        out["shared_pages"], out["smaller"] = shared, smaller
+        if pa == pb or shared >= max(2, (smaller + 1) // 2):
+            out["verdict"] = "same"
+    if a.get("covers") and b.get("covers"):
+        try:
+            out["cover_distance"] = min(
+                hamming(x, y) for x in a["covers"] for y in b["covers"]
+            )
+        except ValueError:
+            out["cover_distance"] = None
+    dist = out["cover_distance"]
+    if out["verdict"] != "same" and dist is not None:
+        ca, cb = out["page_counts"]
+        if dist <= COVER_SAME_DISTANCE:
+            if ca and cb and abs(ca - cb) <= max(3, (15 * max(ca, cb) + 99) // 100):
+                out["verdict"] = "same"
+        elif dist > COVER_DIFFERENT_DISTANCE and out["shared_pages"] == 0:
+            out["verdict"] = "different"
+    return out
+
+
+def _why_unverified(member):
+    """Why a copy has no content evidence, in the page's words."""
+    ext = os.path.splitext(member["path"])[1].lower()
+    if ext not in ZIP_EXTS:
+        return f"{ext.lstrip('.').upper() or 'This'} files cannot be compared by content"
+    if member.get("status") == "damaged":
+        return "A damaged copy cannot be compared by content"
+    return "Not checked by the library health scan yet"
+
+
+def _pair_text(pair):
+    """One pair's evidence as a sentence fragment."""
+    parts = []
+    shared, smaller = pair["shared_pages"], pair["smaller"]
+    ca, cb = pair["page_counts"]
+    if shared is not None:
+        if shared and shared == smaller and ca == cb:
+            parts.append(f"all {shared} pages identical")
+        elif shared:
+            parts.append(f"{shared} of {smaller} pages identical")
+        else:
+            parts.append("no identical pages")
+    dist = pair["cover_distance"]
+    if dist is not None:
+        if dist <= COVER_SAME_DISTANCE:
+            parts.append(f"same cover (distance {dist})")
+        elif dist > COVER_DIFFERENT_DISTANCE:
+            parts.append(f"different covers (distance {dist})")
+        else:
+            parts.append(f"similar covers (distance {dist})")
+    if ca and cb and not (shared and shared == smaller and ca == cb):
+        parts.append(f"{ca} and {cb} pages")
+    return ", ".join(parts)
+
+
+def _verify_group(members, evidence_by_path):
+    """``(verification, evidence, per-path match)`` for a likely group.
+
+    Every pair is compared. The group is ``verified`` when any pair is the
+    same content, ``different_covers`` when every pair is positively
+    different, and ``unverified`` otherwise. ``match`` says how each member
+    compares with the first member it was found the same as; the caller turns
+    that into a verdict against the keeper.
+    """
+    n = len(members)
+    pairs = []
+    if n <= MAX_VERIFIED_MEMBERS:
+        for i in range(n):
+            for j in range(i + 1, n):
+                pair = _pair_evidence(
+                    evidence_by_path.get(members[i]["path"]) or {},
+                    evidence_by_path.get(members[j]["path"]) or {},
+                )
+                pair["a"], pair["b"] = i, j
+                pairs.append(pair)
+    verdicts = [p["verdict"] for p in pairs]
+    if "same" in verdicts:
+        verification = "verified"
+    elif pairs and all(v == "different" for v in verdicts):
+        verification = "different_covers"
+    else:
+        verification = "unverified"
+
+    if verification == "unverified":
+        missing = [
+            m for m in members
+            if not (evidence_by_path.get(m["path"]) or {}).get("pages")
+        ]
+        if n > MAX_VERIFIED_MEMBERS:
+            summary = "Too many copies to compare"
+        elif missing:
+            summary = _why_unverified(missing[0])
+        else:
+            summary = "The content neither matches nor clearly differs"
+            if n == 2:
+                summary += ": " + _pair_text(pairs[0])
+    elif n == 2:
+        text = _pair_text(pairs[0])
+        summary = text[:1].upper() + text[1:]
+    else:
+        same = sum(1 for v in verdicts if v == "same")
+        summary = (
+            f"{same} of {len(pairs)} pairs have matching content"
+            if verification == "verified"
+            else "Every copy has a different cover and no pages in common"
+        )
+    return verification, {"summary": summary, "pairs": pairs}
 
 
 def _load_dismissals():
@@ -1194,6 +1593,7 @@ def _member(row, health):
         "provider": row["ci_provider"],
         "hash": h.get("hash"),
         "status": h.get("status"),
+        "page_count": h.get("page_count"),
     }
 
 
@@ -1216,6 +1616,46 @@ def invalidate_duplicates():
         _dup_cache["groups"] = None
 
 
+def _load_group_evidence(paths, health):
+    """``{path: {pages, page_count, covers}}`` for copies with stored evidence.
+
+    Only for a file whose health row is trusted and passed (``health`` is the
+    trusted set). A failed read leaves the groups unverified, never wrong.
+    """
+    from core.database import db_conn
+
+    wanted = [
+        p for p in paths
+        if (health.get(p) or {}).get("status") == "ok" and health[p].get("page_sig")
+    ]
+    blobs = {}
+    try:
+        with db_conn() as conn:
+            if conn:
+                for i in range(0, len(wanted), 400):
+                    chunk = wanted[i:i + 400]
+                    marks = ",".join("?" * len(chunk))
+                    for path, blob in conn.execute(
+                        f"SELECT path, page_crcs FROM file_health WHERE path IN ({marks})",
+                        chunk,
+                    ).fetchall():
+                        blobs[path] = blob
+    except Exception as e:
+        app_logger.error(f"Library health: could not read page evidence: {e}")
+    out = {}
+    for path in wanted:
+        pages = _unpack_pages(blobs.get(path))
+        if not pages:
+            continue
+        h = health[path]
+        out[path] = {
+            "pages": pages,
+            "page_count": h.get("page_count"),
+            "covers": [c for c in (h.get("covers") or "").split(",") if c],
+        }
+    return out
+
+
 def _derive_duplicates():
     """Every group, dismissed or not, as ``{exact: [...], likely: [...]}``. Raises."""
     from core.database import db_conn
@@ -1230,9 +1670,14 @@ def _derive_duplicates():
             "WHERE type = 'file' AND " + _ext_clause("path", COMIC_EXTS)
         ).fetchall()
         health = {
-            r["path"]: {"hash": r["content_hash"], "status": r["status"]}
+            r["path"]: {
+                "hash": r["content_hash"], "status": r["status"],
+                "page_sig": r["page_sig"], "page_count": r["page_count"],
+                "covers": r["cover_hashes"],
+            }
             for r in conn.execute(
-                "SELECT h.path, h.content_hash, h.status FROM file_health h "
+                "SELECT h.path, h.content_hash, h.status, h.page_sig, h.page_count, "
+                "h.cover_hashes FROM file_health h "
                 "JOIN file_index f ON f.path = h.path "
                 "WHERE h.content_hash IS NOT NULL AND h.status != 'missing' "
                 "AND h.mtime IS f.modified_at AND h.size IS f.size"
@@ -1244,7 +1689,13 @@ def _derive_duplicates():
     comics = [r for r in comics if not match(r["path"])]
     fingerprint = hash((
         tuple(tuple(r) for r in comics),
-        tuple(sorted((p, h["hash"], h["status"]) for p, h in health.items())),
+        # The evidence is part of the input: a scan that only fills it in
+        # changes what the groups say without changing a path or a hash.
+        tuple(sorted(
+            (p, h["hash"], h["status"], h["page_sig"] or "", h["page_count"] or 0,
+             h["covers"] or "")
+            for p, h in health.items()
+        )),
     ))
     with _dup_lock:
         if _dup_cache["groups"] is not None and _dup_cache["fingerprint"] == fingerprint:
@@ -1253,15 +1704,41 @@ def _derive_duplicates():
     out = {"exact": [], "likely": []}
     claimed_sets = set()
 
-    def emit(kind, reason, group_key, paths):
+    def emit(kind, reason, group_key, paths, evidence_by_path=None):
         paths = [p for p in paths if p in by_path]
         if len(paths) < 2:
             return
         members = [_member(by_path[p], health) for p in paths]
         members.sort(key=lambda m: m["path"])
-        keeper = _suggest_keeper(members)
-        sizes = [m["size"] or 0 for m in members]
-        keep_size = next((m["size"] or 0 for m in members if m["path"] == keeper), 0)
+        verification, evidence, pages = None, None, {}
+        if kind == "likely":
+            evidence_by_path = evidence_by_path or {}
+            pages = {
+                m["path"]: evidence_by_path[m["path"]]["pages"]
+                for m in members
+                if (evidence_by_path.get(m["path"]) or {}).get("pages")
+            }
+            verification, evidence = _verify_group(members, evidence_by_path)
+        keeper = _suggest_keeper(members, pages)
+        keep_idx = next(i for i, m in enumerate(members) if m["path"] == keeper)
+        if kind == "likely":
+            # Each copy against the one that would be kept: that is the copy
+            # "trash the rest" would leave standing in for it.
+            against = {}
+            for pair in evidence["pairs"]:
+                if keep_idx in (pair["a"], pair["b"]):
+                    other = pair["b"] if pair["a"] == keep_idx else pair["a"]
+                    against[other] = pair["verdict"]
+            for i, m in enumerate(members):
+                m["match"] = "keeper" if i == keep_idx else against.get(i, "unknown")
+        if verification == "different_covers":
+            # Not duplicates as far as anything can tell: nothing to reclaim.
+            wasted = 0
+        elif verification == "verified":
+            wasted = sum(m["size"] or 0 for m in members if m.get("match") == "same")
+        else:
+            sizes = [m["size"] or 0 for m in members]
+            wasted = max(0, sum(sizes) - (members[keep_idx]["size"] or 0))
         out[kind].append({
             "id": _sha(group_key)[:16],
             "key": group_key,
@@ -1270,7 +1747,10 @@ def _derive_duplicates():
             "reason": reason,
             "members": members,
             "keep_suggestion": keeper,
-            "wasted_bytes": max(0, sum(sizes) - keep_size),
+            "keep_reason": _keep_reason(members, keeper, pages),
+            "wasted_bytes": wasted,
+            "verification": verification,
+            "evidence": evidence,
         })
 
     # Exact: identical bytes.
@@ -1301,12 +1781,13 @@ def _derive_duplicates():
         stem = issue_stem(r["path"], r["ci_number"])
         key = (series, number, year, _norm_text(r["ci_publisher"]), stem)
         tagged.setdefault(key, []).append(r["path"])
+    likely = []
     for key, paths in tagged.items():
         if len(paths) < 2 or frozenset(paths) in claimed_sets:
             continue
         claimed_sets.add(frozenset(paths))
-        emit("likely", "Tagged as the same series, issue and year, with matching file names",
-             "tag:" + _sha("|".join(key)), paths)
+        likely.append(("Tagged as the same series, issue and year, with matching file names",
+                       "tag:" + _sha("|".join(key)), paths))
 
     # Likely 2: one folder, names that differ only by a copy marker.
     named = {}
@@ -1318,12 +1799,23 @@ def _derive_duplicates():
         if len(paths) < 2 or frozenset(paths) in claimed_sets:
             continue
         claimed_sets.add(frozenset(paths))
-        emit("likely", "Same name in one folder, apart from a copy marker",
-             "name:" + _sha("|".join(key)), paths)
+        likely.append(("Same name in one folder, apart from a copy marker",
+                       "name:" + _sha("|".join(key)), paths))
 
-    for kind in ("exact", "likely"):
-        # Path as the tie-break, so paging through the list is stable.
-        out[kind].sort(key=lambda g: (-g["wasted_bytes"], g["members"][0]["path"]))
+    # The page sets are read only for the copies that are in a likely group:
+    # they are the bulk of the evidence and most of the library needs none.
+    evidence_by_path = _load_group_evidence(
+        {p for _reason, _key, paths in likely for p in paths}, health
+    )
+    for reason, group_key, paths in likely:
+        emit("likely", reason, group_key, paths, evidence_by_path)
+
+    # Path as the tie-break, so paging through the list is stable. Groups the
+    # content says are different comics go last: they are the least urgent.
+    out["exact"].sort(key=lambda g: (-g["wasted_bytes"], g["members"][0]["path"]))
+    out["likely"].sort(key=lambda g: (
+        g["verification"] == "different_covers", -g["wasted_bytes"], g["members"][0]["path"],
+    ))
     with _dup_lock:
         _dup_cache["fingerprint"], _dup_cache["groups"] = fingerprint, out
     return out
@@ -1363,9 +1855,23 @@ def find_duplicates(include_dismissed=False, strict=False):
     return out
 
 
-def count_duplicates():
+def duplicate_counts():
+    """``(exact, likely, different)`` group counts, dismissed groups left out.
+
+    A likely group whose copies have different covers and no page in common is
+    counted on its own: it is shown for review, but it is not a duplicate as
+    far as anything can tell, so it stays out of the score and the badge.
+    """
     found = find_duplicates()
-    return len(found["exact"]), len(found["likely"])
+    different = sum(
+        1 for g in found["likely"] if g.get("verification") == "different_covers"
+    )
+    return len(found["exact"]), len(found["likely"]) - different, different
+
+
+def count_duplicates():
+    """``(exact, likely)``: the groups that count as duplicates."""
+    return duplicate_counts()[:2]
 
 
 def _find_group(group_id, strict=False):
@@ -1706,7 +2212,10 @@ def get_summary(live=False):
         "other_open": other_open,
         "series_json_open": by.get(SOURCE_SERIES_JSON, 0),
         "empty_folders_open": by.get(SOURCE_EMPTY_FOLDER, 0),
-        "duplicates": {"exact": exact, "likely": likely},
+        "duplicates": {
+            "exact": exact, "likely": likely,
+            "different": state.get("dup_different_groups", 0),
+        },
         "comicinfo": state.get("comicinfo"),
         "score": score,
         "level": level,
@@ -1810,9 +2319,10 @@ def _run_scan(op_id, run_cheap, batch, time_budget):
         # "Dismiss" promised to hide a group only until this scan: any that
         # still exist are counted and listed again.
         expire_scan_dismissals(now)
-        exact, likely = count_duplicates()
+        exact, likely, different = duplicate_counts()
         state["dup_exact_groups"] = exact
         state["dup_likely_groups"] = likely
+        state["dup_different_groups"] = different
         state["coverage"] = coverage()
         state["last_run_at"] = now
         save_state(state)

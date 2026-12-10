@@ -223,6 +223,40 @@ class TestDuplicates:
         assert data["total_groups"] == 2 and data["truncated"] is False
         assert data["wasted_bytes"] == 10  # only exact duplicates count as reclaimable
 
+    def test_different_cover_groups_are_counted_apart(self, client):
+        """Listed for review, but not a likely duplicate (#837)."""
+        different = dict(_group("d1", "likely"), verification="different_covers",
+                         evidence={"summary": "No identical pages", "pairs": []})
+        verified = dict(_group("v1", "likely"), verification="verified",
+                        keep_reason="It has ComicInfo tags")
+        found = {"exact": [], "likely": [verified, different]}
+        with patch("core.library_health.find_duplicates", return_value=found):
+            data = client.get("/api/problem-files/duplicates").get_json()
+        assert data["total_groups"] == 2
+        assert data["total_likely"] == 1 and data["total_different"] == 1
+        assert [g["verification"] for g in data["likely"]] == ["verified", "different_covers"]
+        assert data["likely"][0]["keep_reason"] == "It has ComicInfo tags"
+
+    def test_page_shows_the_evidence_and_never_rushes_a_doubtful_group(self):
+        src = TestInfoModalIsAvailable._js("library_duplicates.js")
+        for needle in (
+            "function verificationBadge(", "Not verified", "different covers",
+            "function evidenceLine(", "g.evidence.summary", "g.keep_reason",
+        ):
+            assert needle in src, needle
+        # Evidence and reasons are text from the server: always escaped.
+        assert "CLU.escapeHtml(text)" in src and "CLU.escapeHtml(g.keep_reason)" in src
+        # No copy is pre-selected when the covers differ, and the confirmation
+        # is never skipped for a copy the scan called different.
+        assert "m.path === g.keep_suggestion && !isDifferent(g)" in src
+        assert "if (!doubtful && canSkipConfirm(" in src
+
+    def test_page_explains_the_three_states(self, client):
+        body = client.get("/library-health/duplicates").data
+        assert b"<strong>Verified</strong>" in body
+        assert b"<strong>Different covers</strong>" in body
+        assert b"<strong>Not verified</strong>" in body
+
     def test_include_dismissed_is_passed_through(self, client):
         with patch("core.library_health.find_duplicates",
                    return_value={"exact": [], "likely": []}) as find:

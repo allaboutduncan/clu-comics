@@ -121,6 +121,30 @@ def image_hashes(img) -> list:
     return out
 
 
+def cover_hashes_from_zip(archive) -> list:
+    """``cover_hashes`` for an archive that is already open, or ``[]``.
+
+    The library health scan has the ZIP open for its CRC check, so the cover
+    is hashed from that handle rather than by opening the file again. Same
+    page as ``cover_hashes`` picks. Never raises.
+    """
+    try:
+        from PIL import Image
+
+        from core.thumbnail_cache import sorted_page_names
+
+        pages = sorted_page_names(archive.namelist())
+        if not pages:
+            return []
+        with archive.open(pages[0]) as page:
+            img = Image.open(page)
+            img.load()
+        return image_hashes(img)
+    except Exception as e:
+        app_logger.debug(f"Cover hash failed for an open archive: {e}")
+        return []
+
+
 def cover_hashes(file_path: str) -> list:
     """Hashes of a comic file's cover, or ``[]`` when it cannot be read.
 
