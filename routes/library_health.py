@@ -186,6 +186,11 @@ def api_duplicates():
     except Exception as e:
         return error_response("Could not read the duplicate groups", e)
     ordered = found["exact"] + found["likely"]
+    # Same tags or name, but different covers and no page in common: listed
+    # for review (last), and counted apart from the duplicates.
+    different = sum(
+        1 for g in found["likely"] if g.get("verification") == "different_covers"
+    )
     total = len(ordered)
     page = ordered[offset:offset + limit]
     next_offset = offset + len(page)
@@ -195,7 +200,8 @@ def api_duplicates():
         "likely": [g for g in page if g["kind"] == "likely"],
         "total_groups": total,
         "total_exact": len(found["exact"]),
-        "total_likely": len(found["likely"]),
+        "total_likely": len(found["likely"]) - different,
+        "total_different": different,
         "offset": offset,
         "next_offset": next_offset if next_offset < total else None,
         "truncated": next_offset < total,

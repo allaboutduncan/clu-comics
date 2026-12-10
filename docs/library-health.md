@@ -159,6 +159,24 @@ tagged as the same series, issue and year *and* named alike (a tag that contradi
 by a copy marker like `(1)` (*likely* — they may be variants, so check). Pick the
 copy to keep; the others go to the Trash. Nothing is removed automatically.
 
+The scan also compares the copies in a *likely* group by content, and each group
+shows what it found:
+
+- **Verified**: the copies share pages (at least half of the shorter copy), or
+  they have the same cover and about the same number of pages.
+- **Same tags, different covers** (or **Same name, different covers**): the
+  covers differ and no page is shared. These may be different comics that are
+  tagged or named alike, or variant covers of one issue. They are listed last,
+  no copy is pre-selected, and they do not count toward the score.
+- **Not verified**: the content has not been compared. This is normal before
+  the scan has reached a file, and for CBR and PDF files, which cannot be
+  compared this way.
+
+The comparison uses each file's own pages and cover, so it works the same for a
+comic that no metadata provider knows. The suggested copy to keep is, in order:
+undamaged, the copy that contains every page of the others, tagged, a CBZ,
+larger, newer. The reason is shown beside it.
+
 The score beside **Library Health** in the File Manager menu is 100 minus a capped penalty
 for open damage, duplicate groups and strays. It turns red when a file has failed
 its integrity check. If a library is not mounted, CLU skips it rather than

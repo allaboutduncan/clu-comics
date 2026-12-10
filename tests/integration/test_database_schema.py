@@ -130,6 +130,37 @@ class TestWeeklyPacksHistoryColumns:
         }
         assert expected.issubset(columns)
 
+    def test_file_health_evidence_columns_are_added_once(self, db_path):
+        """An install from before #837 gains the columns; a second start adds nothing."""
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("DROP TABLE IF EXISTS file_health")
+            conn.execute(
+                "CREATE TABLE file_health (path TEXT PRIMARY KEY, content_hash TEXT, "
+                "size INTEGER, mtime REAL, checked_at REAL NOT NULL, status TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO file_health VALUES ('/data/a.cbz', 'h', 1, 1.0, 1.0, 'ok')")
+            conn.commit()
+        finally:
+            conn.close()
+        with patch("core.database.get_db_path", return_value=db_path):
+            from core.database import init_db
+            assert init_db() is True
+            assert init_db() is True
+
+        conn = sqlite3.connect(db_path)
+        try:
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(file_health)")]
+            row = conn.execute(
+                "SELECT content_hash, page_sig, evidence_version FROM file_health"
+            ).fetchone()
+        finally:
+            conn.close()
+        for name in ("page_count", "page_sig", "page_crcs", "cover_hashes", "evidence_version"):
+            assert cols.count(name) == 1
+        # The old row is kept, with no evidence: "not verified".
+        assert row == ("h", None, None)
+
     def test_download_id_migration_is_idempotent(self, db_path):
         """The ALTER TABLE must not run twice on an existing install."""
         with patch("core.database.get_db_path", return_value=db_path):

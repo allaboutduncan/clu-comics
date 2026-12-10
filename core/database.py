@@ -291,6 +291,21 @@ def _init_db_locked():
             "CREATE INDEX IF NOT EXISTS idx_file_health_checked "
             "ON file_health(checked_at)"
         )
+        # Content evidence for duplicate verification (#837), collected by the
+        # scan while the archive is open: the page images' (CRC-32, size) pairs
+        # from the zip directory, and the cover's perceptual hash. NULL
+        # evidence_version = never collected ("not verified").
+        c.execute("PRAGMA table_info(file_health)")
+        health_columns = [col[1] for col in c.fetchall()]
+        for name, decl in (
+            ("page_count", "INTEGER"),
+            ("page_sig", "TEXT"),
+            ("page_crcs", "BLOB"),
+            ("cover_hashes", "TEXT"),
+            ("evidence_version", "INTEGER"),
+        ):
+            if name not in health_columns:
+                c.execute(f"ALTER TABLE file_health ADD COLUMN {name} {decl}")
         # A dismissed duplicate group stays dismissed only while its member set
         # is unchanged (members_sig), so a new copy turning up re-opens it.
         # until_scan=1 is "I dealt with it elsewhere": the next library health

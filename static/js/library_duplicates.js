@@ -61,8 +61,41 @@
             ? ' <span class="badge bg-success">Tagged</span>'
             : ' <span class="badge bg-secondary">No ComicInfo</span>';
         if (m.provider) out += ' <span class="badge bg-light text-dark border">' + CLU.escapeHtml(m.provider) + '</span>';
+        // How this copy compares with the one suggested to keep (likely groups).
+        if (m.match === 'different') {
+            out += ' <span class="badge bg-info text-dark" title="Its cover differs from the suggested copy' +
+                ' and they share no pages">Different cover</span>';
+        }
         return out;
     }
+
+    // What the library health scan found when it compared the copies' pages
+    // and covers. A likely group only; an exact group is identical bytes.
+    function verificationBadge(g) {
+        if (g.kind !== 'likely') return '';
+        if (g.verification === 'verified') {
+            return '<span class="badge bg-success me-2" title="The copies share pages, or have the same' +
+                ' cover and length">Verified</span>';
+        }
+        if (g.verification === 'different_covers') {
+            return '<span class="badge bg-info text-dark me-2" title="The covers differ and no page is shared.' +
+                ' These may be different comics, or variant covers of one issue.">' +
+                (String(g.key || '').indexOf('name:') === 0 ? 'Same name' : 'Same tags') +
+                ', different covers</span>';
+        }
+        return '<span class="badge bg-secondary me-2" title="The content of these copies has not been' +
+            ' compared">Not verified</span>';
+    }
+
+    function evidenceLine(g) {
+        var text = g.evidence && g.evidence.summary;
+        if (g.kind !== 'likely' || !text) return '';
+        return '<div class="card-body py-2 small text-muted border-bottom">' +
+            '<i class="bi bi-search me-1"></i>' + CLU.escapeHtml(text) + '</div>';
+    }
+
+    // "Trash the rest" is only the obvious next step when the content agrees.
+    function isDifferent(g) { return g.verification === 'different_covers'; }
 
     // A pair opens side by side in #cbzDupeModal; a larger group shows the one
     // file. Every format gets the button: pages and file facts work for a .cbr
@@ -77,7 +110,14 @@
     function renderGroup(g, gi) {
         var pair = g.members.length === 2;
         var rows = g.members.map(function (m, mi) {
-            var checked = m.path === g.keep_suggestion ? ' checked' : '';
+            // Nothing is pre-selected when the copies look like different
+            // comics: there is no copy to prefer.
+            var suggested = m.path === g.keep_suggestion && !isDifferent(g);
+            var checked = suggested ? ' checked' : '';
+            var why = suggested && g.keep_reason
+                ? '<div class="small text-success"><i class="bi bi-check2 me-1"></i>Suggested: ' +
+                    CLU.escapeHtml(g.keep_reason) + '</div>'
+                : '';
             return '<tr>' +
                 '<td class="text-center" style="width:1%;">' +
                     '<input class="form-check-input" type="radio" name="keep-' + gi + '"' +
@@ -85,7 +125,7 @@
                     ' title="Keep this copy"></td>' +
                 '<td><div class="text-break"><strong>' + CLU.escapeHtml(m.name) + '</strong>' +
                     badges(m) + '</div>' +
-                    '<div class="small text-muted text-break">' + CLU.escapeHtml(m.folder) + '</div></td>' +
+                    '<div class="small text-muted text-break">' + CLU.escapeHtml(m.folder) + '</div>' + why + '</td>' +
                 '<td class="text-nowrap text-end">' + formatSize(m.size) + '</td>' +
                 '<td class="text-nowrap">' + formatDate(m.modified_at) + '</td>' +
                 '<td class="text-nowrap">' + infoButton(gi, mi, m, pair) + '</td>' +
@@ -104,9 +144,12 @@
             '<div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">' +
                 '<span><span class="badge ' + (g.kind === 'exact' ? 'bg-danger' : 'bg-warning text-dark') + ' me-2">' +
                     (g.kind === 'exact' ? 'Exact' : 'Likely') + '</span>' +
+                    verificationBadge(g) +
                     CLU.escapeHtml(g.reason) + dismissedBadge + '</span>' +
-                '<span class="small text-muted">' + formatSize(g.wasted_bytes) + ' reclaimable</span>' +
+                (isDifferent(g) ? '' :
+                    '<span class="small text-muted">' + formatSize(g.wasted_bytes) + ' reclaimable</span>') +
             '</div>' +
+            evidenceLine(g) +
             '<div class="table-responsive"><table class="table table-sm align-middle mb-0">' +
                 '<thead><tr><th>Keep</th><th>File</th><th class="text-end">Size</th><th>Modified</th><th></th></tr></thead>' +
                 '<tbody>' + rows + '</tbody></table></div>' +
@@ -122,10 +165,12 @@
                         ' title="Already sorted out elsewhere (e.g. the File Manager). Hidden until the next' +
                         ' library health scan, and shown again only if that scan still finds it.">' +
                         '<i class="bi bi-clock-history me-1"></i>Dismiss</button>' +
-                      '<button class="btn btn-sm btn-outline-secondary" data-act="dismiss" data-group="' + gi + '"' +
+                      '<button class="btn btn-sm ' + (isDifferent(g) ? 'btn-primary' : 'btn-outline-secondary') +
+                        '" data-act="dismiss" data-group="' + gi + '"' +
                         ' title="These are different comics. Hidden for good, unless another copy turns up.">' +
                         '<i class="bi bi-eye-slash me-1"></i>Not duplicates</button>') +
-                '<button class="btn btn-sm btn-danger" data-act="resolve" data-group="' + gi + '">' +
+                '<button class="btn btn-sm ' + (isDifferent(g) ? 'btn-outline-danger' : 'btn-danger') +
+                    '" data-act="resolve" data-group="' + gi + '">' +
                     '<i class="bi bi-trash me-1"></i>Keep selected, trash the rest</button>' +
             '</div></div>';
     }
@@ -134,7 +179,7 @@
     // total: every group the server has; wasted: its figure for all exact
     // groups, loaded or not. Both are adjusted as cards are removed, so the
     // summary stays right without asking the server to regroup.
-    var totals = { total: 0, wasted: 0 };
+    var totals = { total: 0, wasted: 0, different: 0 };
     var PAGE_SIZE = 100;
 
     // Computed from what is still on screen, so a card removed optimistically
@@ -147,7 +192,8 @@
         summary.className = 'alert alert-secondary py-2 small';
         summary.textContent = totals.total
             ? (totals.total + ' groups' + (more ? ' (showing ' + shown + ')' : '') +
-               ' · ' + formatSize(totals.wasted) + ' in exact duplicates')
+               ' · ' + formatSize(totals.wasted) + ' in exact duplicates' +
+               (totals.different ? ' · ' + totals.different + ' with different covers' : ''))
             : 'No duplicates found among the files the health scan has checked so far.';
         var moreBtn = document.getElementById('dup-more');
         if (moreBtn) {
@@ -167,7 +213,11 @@
         var host = document.getElementById('dup-groups');
         if (!host) return;
         var page = (data.exact || []).concat(data.likely || []);
-        totals = { total: Number(data.total_groups || 0), wasted: Number(data.wasted_bytes || 0) };
+        totals = {
+            total: Number(data.total_groups || 0),
+            wasted: Number(data.wasted_bytes || 0),
+            different: Number(data.total_different || 0)
+        };
         if (!append) {
             state.groups = page;
             host.innerHTML = page.length ? page.map(renderGroup).join('') : EMPTY_HTML;
@@ -192,6 +242,7 @@
             g.removed = true;
             totals.total = Math.max(0, totals.total - 1);
             if (g.kind === 'exact') totals.wasted = Math.max(0, totals.wasted - Number(g.wasted_bytes || 0));
+            if (isDifferent(g)) totals.different = Math.max(0, totals.different - 1);
         }
         var el = cardEl(gi);
         if (el) el.remove();
@@ -282,7 +333,12 @@
         var trash = g.members.filter(function (m, i) { return i !== keepIdx; })
                              .map(function (m) { return m.path; });
         state.pending = { gi: gi, body: { id: g.id, keep: keep, trash: trash } };
-        if (canSkipConfirm(g.members.filter(function (m, i) { return i !== keepIdx; }))) {
+        // The confirmation is never skipped when the scan could not say every
+        // copy being trashed is the same comic as the one kept.
+        var doubtful = isDifferent(g) || g.members.some(function (m, i) {
+            return i !== keepIdx && m.match === 'different';
+        });
+        if (!doubtful && canSkipConfirm(g.members.filter(function (m, i) { return i !== keepIdx; }))) {
             doResolve();
             return;
         }
