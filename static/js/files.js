@@ -1287,41 +1287,18 @@ function createListItem(itemName, fullPath, type, panel, isDraggable) {
     }
   }
 
+  li.dataset.type = type;
+  // Select-mode checkbox (files_selection.js); the Parent row has none.
+  if (isDraggable) leftContainer.prepend(createFileSelectCheck(li, fullPath));
+
   li.appendChild(leftContainer);
   li.appendChild(iconContainer);
 
   if (type === "file") {
     li.setAttribute("data-fullpath", fullPath);
     li.addEventListener("click", function (e) {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        if (selectedFiles.has(fullPath)) {
-          selectedFiles.delete(fullPath);
-          li.classList.remove("selected");
-          li.removeAttribute("data-selection-hint");
-        } else {
-          selectedFiles.add(fullPath);
-          li.classList.add("selected");
-          li.setAttribute("data-selection-hint", "Drag to move • Right-click for options");
-        }
-        lastClickedFile = li;
-      } else if (e.shiftKey) {
-        let container = li.parentNode;
-        let fileItems = Array.from(container.querySelectorAll("li.list-group-item"))
-          .filter(item => item.getAttribute("data-fullpath"));
-        if (!lastClickedFile) lastClickedFile = li;
-        let startIndex = fileItems.indexOf(lastClickedFile);
-        let endIndex = fileItems.indexOf(li);
-        if (startIndex === -1) startIndex = 0;
-        if (endIndex === -1) endIndex = 0;
-        let [minIndex, maxIndex] = startIndex < endIndex ? [startIndex, endIndex] : [endIndex, startIndex];
-        for (let i = minIndex; i <= maxIndex; i++) {
-          let item = fileItems[i];
-          selectedFiles.add(item.getAttribute("data-fullpath"));
-          item.classList.add("selected");
-          item.setAttribute("data-selection-hint", "Drag to move • Right-click for options");
-        }
-      } else {
+      // Ctrl/Shift-click, or a tap in select mode (files_selection.js)
+      if (!handleFileSelectClick(e, li, fullPath, { allowRange: true })) {
         // If clicking the only selected file, deselect it (toggle off)
         if (selectedFiles.size === 1 && selectedFiles.has(fullPath)) {
           selectedFiles.clear();
@@ -2096,21 +2073,9 @@ function loadRecentFiles(panel) {
           });
 
           // Add click handler for selection
+          fileItem.dataset.type = "file";
           fileItem.addEventListener('click', function (e) {
-            if (e.ctrlKey || e.metaKey) {
-              // Multi-select with Ctrl/Cmd
-              const fullPath = file.file_path;
-              if (selectedFiles.has(fullPath)) {
-                selectedFiles.delete(fullPath);
-                fileItem.classList.remove("selected");
-                fileItem.removeAttribute("data-selection-hint");
-              } else {
-                selectedFiles.add(fullPath);
-                fileItem.classList.add("selected");
-                fileItem.setAttribute("data-selection-hint", "Drag to move • Right-click for options");
-              }
-              if (typeof updateSelectionBadge === 'function') updateSelectionBadge();
-            }
+            handleFileSelectClick(e, fileItem, file.file_path);
           });
 
           container.appendChild(fileItem);
@@ -2343,20 +2308,9 @@ function loadTrash(panel) {
         });
 
         // Click handler for multi-select
+        fileItem.dataset.type = item.is_dir ? "directory" : "file";
         fileItem.addEventListener('click', function (e) {
-          if (e.ctrlKey || e.metaKey) {
-            const fullPath = item.path;
-            if (selectedFiles.has(fullPath)) {
-              selectedFiles.delete(fullPath);
-              fileItem.classList.remove("selected");
-              fileItem.removeAttribute("data-selection-hint");
-            } else {
-              selectedFiles.add(fullPath);
-              fileItem.classList.add("selected");
-              fileItem.setAttribute("data-selection-hint", "Drag to destination to restore");
-            }
-            if (typeof updateSelectionBadge === 'function') updateSelectionBadge();
-          }
+          handleFileSelectClick(e, fileItem, item.path, { hint: "Drag to destination to restore" });
         });
 
         container.appendChild(fileItem);

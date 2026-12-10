@@ -11,7 +11,16 @@
 {% block content %}
 
 <div>
-  {{ page_header('File Manager', 'bi-folder2-open') }}
+  {% call(slot) page_header('File Manager', 'bi-folder2-open') %}
+    {% if slot == 'actions' %}
+      {# Tap-to-select for touch screens (files_selection.js, #715) #}
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="filesSelectModeBtn"
+              aria-pressed="false" data-clu-keep onclick="toggleFilesSelectMode()"
+              title="Tap rows to select them, then move them with the bar at the bottom">
+        <i class="bi bi-check2-square me-1" aria-hidden="true"></i><span class="files-select-label">Select</span>
+      </button>
+    {% endif %}
+  {% endcall %}
 
   <!-- Progress indicator -->
   {% include 'partials/progress_container.html' %}
@@ -140,6 +149,13 @@
       </button>
     </div>
     <div class="d-flex flex-wrap gap-2">
+      {# Move into the folder the other panel shows (files_selection.js) #}
+      <button type="button" class="btn btn-sm btn-light" id="filesBulkMoveSource" onclick="moveSelectionTo('source')">
+        <i class="bi bi-arrow-left-square me-1" aria-hidden="true"></i>To Source
+      </button>
+      <button type="button" class="btn btn-sm btn-light" id="filesBulkMoveDestination" onclick="moveSelectionTo('destination')">
+        <i class="bi bi-arrow-right-square me-1" aria-hidden="true"></i>To Destination
+      </button>
       <button type="button" class="btn btn-sm btn-primary" onclick="runBulkAction(createFolderWithSelection)">
         <i class="bi bi-folder-plus me-1"></i>Create Folder
       </button>
@@ -683,6 +699,7 @@
 <script src="{{ asset('js/bulk-metadata-review.js') }}"></script>
 <script
   src="{{ asset('js/files_context_menu.js') }}"></script>
+<script src="{{ asset('js/files_selection.js') }}"></script>
 <script>
 // Library dropdown functions for multi-library support
 async function loadLibraryDropdowns() {
