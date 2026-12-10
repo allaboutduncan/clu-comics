@@ -51,6 +51,24 @@ class TestSchema:
         assert s["HEADERS"].pref == "custom_headers"
         assert s["GCD_METADATA_LANGUAGES"].pref == "gcd_metadata_languages"
 
+    def test_single_sign_on_settings_sit_beside_custom_headers(self):
+        """#860 added inbound identity headers. The outbound "Custom Headers"
+        download setting keeps its key, pref name, type, default and category,
+        and no SSO pref borrows a name that could be read as it."""
+        s = cs.SETTINGS_SCHEMA
+        assert s["HEADERS"] == cs.Setting("custom_headers", "str", "", "downloads")
+        assert "custom_headers" in cs.SECRET_PREFERENCES
+        sso = {k: v for k, v in s.items() if k.startswith("SSO_")}
+        assert set(sso) == {
+            "SSO_ENABLED", "SSO_TRUSTED_PROXIES", "SSO_USER_HEADER",
+            "SSO_GROUPS_HEADER", "SSO_GROUP_ROLES", "SSO_DEFAULT_ROLE",
+            "SSO_AUTO_CREATE", "SSO_LOGOUT_URL",
+        }
+        assert all(v.pref.startswith("sso_") and v.category == "security"
+                   for v in sso.values())
+        assert s["SSO_ENABLED"].default is False
+        assert s["SSO_TRUSTED_PROXIES"].default == ""
+
 
 class TestAccess:
     def test_defaults_when_unset(self, db):

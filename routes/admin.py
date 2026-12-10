@@ -9,10 +9,13 @@ and the token managed here is the very thing it authenticates against.
 
 from flask import Blueprint, Response, jsonify, request, session
 
+from core import sso
 from core.app_logging import app_logger
-from core.auth import current_user, is_login_required, require_role
+from core.auth import current_user, is_login_required, require_role, sso_outcome
 from core.database import (
+    accounts_require_login,
     count_owners,
+    count_owners_who_can_sign_in,
     create_api_token,
     create_user,
     delete_api_token,
@@ -110,7 +113,7 @@ def _user_payload(user):
     return user
 
 
-def _keep_acting_owner_signed_in():
+def _keep_acting_owner_signed_in(even_for_sso=False):
     """Keep this browser signed in across a write that may have turned login on.
 
     Login turns on when any account gets a password or a second account is
@@ -130,7 +133,14 @@ def _keep_acting_owner_signed_in():
     id still in its cookie. Treating that truthy-but-dead value as "already
     stamped" would skip the stamp and reproduce the very lock-out this
     guards against.
+
+    A user signed in by a reverse proxy's header is left alone: that sign-in
+    must never become a session cookie, which would keep working for a request
+    that walks around the proxy (core/sso.py). ``even_for_sso`` is for the one
+    write that ends header sign-in itself, switching single sign-on off.
     """
+    if not even_for_sso and sso_outcome()[1] is not None:
+        return
     acting = current_user()
     if acting and acting.get("role") == "owner" and session.get("user_id") != acting["id"]:
         session["user_id"] = acting["id"]
@@ -185,7 +195,10 @@ def list_users_route():
     # The page says plainly when the install is open: no account has a
     # password, so anyone who can reach it is the Store Owner.
     return jsonify({"success": True, "users": users, "libraries": libraries,
-                    "login_required": is_login_required()})
+                    "login_required": is_login_required(),
+                    # The page makes the password optional for a new account
+                    # while the proxy signs users in (core/sso.py).
+                    "sso_active": sso.is_enabled()})
 
 
 @admin_bp.route("/users", methods=["POST"])
@@ -203,7 +216,9 @@ def create_user_route():
 
     if not username:
         return jsonify({"success": False, "error": "username is required"}), 400
-    if not password:
+    # With single sign-on the proxy vouches for the user, so an account made
+    # ahead of their first visit (to choose its role and folders) needs none.
+    if not password and not sso.is_enabled():
         return jsonify({"success": False, "error": "password is required"}), 400
     if role not in VALID_ROLES:
         return jsonify({"success": False, "error": "invalid role"}), 400
@@ -225,7 +240,7 @@ def create_user_route():
                      "has no password yet.",
         }), 409
 
-    user_id = create_user(username, password=password, role=role,
+    user_id = create_user(username, password=password or None, role=role,
                           display_name=display_name, email=email)
     if not user_id:
         return jsonify({
@@ -241,6 +256,132 @@ def create_user_route():
     _keep_acting_owner_signed_in()
 
     return jsonify({"success": True, "user": _user_payload(get_user_by_id(user_id))}), 201
+
+
+# ---------------------------------------------------------------------------
+# Trusted-header single sign-on (core/sso.py, #860)
+# ---------------------------------------------------------------------------
+
+def _sso_payload(values, config):
+    payload = {name: values[key] for key, name in sso.SETTING_KEYS}
+    payload.update({
+        "success": True,
+        "active": sso.is_enabled(config),
+        "disabledByEnv": sso.killed_by_env(),
+        # What these settings make of the request the page itself just sent,
+        # which is how the owner checks them before relying on them.
+        "request": sso.describe_request(request, config),
+    })
+    return payload
+
+
+@admin_bp.route("/sso", methods=["GET"])
+@require_role("owner")
+def get_sso_route():
+    """The single sign-on settings, and how they read this request."""
+    values = sso.stored_values()
+    config, _errors = sso.build_config(values)
+    return jsonify(_sso_payload(values, config))
+
+
+@admin_bp.route("/sso", methods=["POST"])
+@require_role("owner")
+def save_sso_route():
+    """Validate and save the single sign-on settings together.
+
+    Switching it on (or changing which proxy or header is trusted while it is
+    on) is accepted only from a request the new settings themselves sign in:
+    one that arrives from a listed proxy carrying the user header. That user
+    becomes a Store Owner in the same call. A wrong address or header name is
+    therefore refused here, with the reason, instead of locking everyone out
+    on the next request. Switching it off has no such condition.
+    """
+    body = request.get_json(silent=True) or {}
+    before = sso.stored_values()
+    values = dict(before)
+    for key, name in sso.SETTING_KEYS:
+        if name in body:
+            values[key] = body[name]
+    for key in ("SSO_ENABLED", "SSO_AUTO_CREATE"):
+        if not isinstance(values[key], bool):
+            return jsonify({"success": False, "error": "invalid value"}), 400
+    for key, _name in sso.SETTING_KEYS:
+        if key not in ("SSO_ENABLED", "SSO_AUTO_CREATE"):
+            if not isinstance(values[key], str):
+                return jsonify({"success": False, "error": "invalid value"}), 400
+            values[key] = values[key].strip()
+
+    config, errors = sso.build_config(values)
+    if errors:
+        return jsonify({"success": False, "error": " ".join(
+            e if e.endswith(".") else e + "." for e in errors)}), 400
+
+    message = None
+    trust_changed = any(values[k] != before[k] for k in (
+        "SSO_ENABLED", "SSO_TRUSTED_PROXIES", "SSO_USER_HEADER"))
+    if config.enabled and trust_changed:
+        identity = sso.identity_in(request, config)
+        if identity is None:
+            return jsonify({
+                "success": False,
+                "code": "not_recognised",
+                "error": sso.why_not_recognised(request, config),
+            }), 409
+        account = get_user_by_username(identity.username)
+        placeholder = get_owner_user()
+        if account is None and placeholder and placeholder.get("needs_setup") \
+                and not placeholder.get("password_hash"):
+            # A fresh install: everything done so far (reading history,
+            # favourites) belongs to the placeholder owner, and the person
+            # switching this on is that owner. Give the account their name
+            # instead of leaving it behind and starting a second one.
+            if not update_user(placeholder["id"], username=identity.username,
+                               needs_setup=False):
+                return jsonify({"success": False,
+                                "error": "could not update the owner account"}), 500
+            message = f"The Store Owner account is now '{identity.username}'."
+        elif account is None:
+            # 'local', not 'sso': the person who set this up keeps the owner
+            # role whatever the group map says later.
+            if not create_user(identity.username, role="owner"):
+                return jsonify({"success": False,
+                                "error": "could not create the owner account"}), 500
+            message = f"'{identity.username}' was added as a Store Owner."
+        elif not account.get("is_active"):
+            return jsonify({
+                "success": False,
+                "error": f"The account '{account['username']}' is disabled.",
+            }), 409
+        elif account.get("role") != "owner":
+            if not update_user(account["id"], role="owner"):
+                return jsonify({"success": False,
+                                "error": "could not update the owner account"}), 500
+            message = f"'{account['username']}' is now a Store Owner."
+
+    from core.settings import set_setting
+    for key, _name in sso.SETTING_KEYS:
+        if values[key] != before[key] and not set_setting(key, values[key]):
+            return jsonify({"success": False,
+                            "error": "could not save the settings"}), 500
+
+    warning = None
+    if before["SSO_ENABLED"] and not config.enabled:
+        # The proxy was this owner's only sign-in. Keep this browser signed in
+        # so they can set a password if login stays on without it.
+        _keep_acting_owner_signed_in(even_for_sso=True)
+        if accounts_require_login() and count_owners_who_can_sign_in() == 0:
+            warning = ("No Store Owner has a password. Set one on the Users "
+                       "page now: this browser stays signed in, others cannot "
+                       "sign in.")
+    if config.enabled:
+        app_logger.info("Single sign-on settings saved (enabled)")
+    elif before["SSO_ENABLED"]:
+        app_logger.info("Single sign-on switched off")
+
+    payload = _sso_payload(values, config)
+    payload["message"] = message
+    payload["warning"] = warning
+    return jsonify(payload)
 
 
 @admin_bp.route("/users/<int:user_id>", methods=["PUT"])

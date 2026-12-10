@@ -27,6 +27,21 @@
             </div>
             {% endif %}
 
+            {% if sso_refusal %}
+            {# The sign-on proxy vouched for someone CLU will not let in
+               (disabled, no group with access, no account). A form would be a
+               dead end: the proxy would name the same user again. #}
+            <div class="alert alert-warning mb-0" role="alert">
+              <i class="bi bi-shield-exclamation me-1"></i>{{ sso_refusal }}
+            </div>
+            {% elif sso_only %}
+            {# Single sign-on is on and no account has a password, so a form
+               could never succeed (core/sso.py). #}
+            <div class="alert alert-info mb-0" role="alert">
+              <i class="bi bi-shield-lock me-1"></i>This CLU signs you in through its
+              single sign-on proxy. Open it at the address your proxy serves it on.
+            </div>
+            {% else %}
             <form method="post">
               <div class="mb-3">
                 <label for="username" class="form-label">Username</label>
@@ -40,6 +55,7 @@
                 <i class="bi bi-box-arrow-in-right me-1"></i>Sign In
               </button>
             </form>
+            {% endif %}
           </div>
         </div>
       </div>

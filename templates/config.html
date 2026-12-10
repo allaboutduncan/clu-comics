@@ -845,8 +845,10 @@
                             <textarea class="form-control" id="customHeaders" name="customHeaders" rows="4"
                                 placeholder="JSON Custom Headers">{{ customHeaders }}</textarea>
                             <small class="form-text text-muted">
-                                Similar to the Chrome Extension, enter any authentication details here that need to be
-                                passed to your URL/domain/Tunnel/VPN.
+                                Headers CLU adds to its own download requests for links the browser extension
+                                sends it, such as the authentication a download host or tunnel asks for. They are
+                                sent to known download hosts only. Signing in to CLU through a reverse proxy is a
+                                separate setting: Single Sign-On, under System and Performance.
                             </small>
                         </div>
 
@@ -1647,6 +1649,87 @@
                                     mark it.
                                 </small>
                             </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Single sign-on (core/sso.py). Loaded and saved on its own,
+                     through /api/admin/sso, not with the tab's Save button: the
+                     save is refused unless the settings recognise this browser. -->
+                <div class="clu-settings-panel mb-4" id="ssoPanel">
+                    <h2 class="h4">Single Sign-On (reverse proxy)</h2>
+                    <p class="text-muted">Sign users in from the identity headers of an auth proxy in front of CLU
+                        (Authentik, Authelia, oauth2-proxy, Tailscale serve). The headers are honoured only on
+                        requests that reach CLU from the proxy addresses listed here. Any other request gets the
+                        normal login, and is never treated as the Store Owner.</p>
+
+                    <div class="alert alert-warning d-none" id="ssoEnvNotice" role="alert">
+                        <code>CLU_SSO_DISABLED</code> is set, so single sign-on is off whatever is saved here.
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-md-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" id="ssoEnabled">
+                                <label class="form-check-label" for="ssoEnabled">Sign users in from the proxy's headers</label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoTrustedProxies" class="form-label">Trusted proxy addresses</label>
+                            <input type="text" class="form-control" id="ssoTrustedProxies"
+                                placeholder="172.18.0.5, 10.0.0.0/29" autocomplete="off">
+                            <small class="form-text text-muted">Comma-separated IP addresses or CIDR ranges. List the
+                                proxy itself, not a whole Docker network: every address listed can sign in as anyone.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoLogoutUrl" class="form-label">Sign-out URL (optional)</label>
+                            <input type="text" class="form-control" id="ssoLogoutUrl"
+                                placeholder="https://auth.example.com/if/flow/default-invalidation-flow/" autocomplete="off">
+                            <small class="form-text text-muted">Where the Logout menu entry sends a user the proxy signed in.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoUserHeader" class="form-label">Username header</label>
+                            <input type="text" class="form-control" id="ssoUserHeader" autocomplete="off">
+                            <small class="form-text text-muted">Authentik: <code>X-authentik-username</code>. Authelia:
+                                <code>Remote-User</code>. oauth2-proxy: <code>X-Forwarded-User</code>.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoGroupsHeader" class="form-label">Groups header (optional)</label>
+                            <input type="text" class="form-control" id="ssoGroupsHeader" autocomplete="off">
+                            <small class="form-text text-muted">Authentik: <code>X-authentik-groups</code>. Authelia:
+                                <code>Remote-Groups</code>. oauth2-proxy: <code>X-Forwarded-Groups</code>.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoGroupRoles" class="form-label">Group to role map</label>
+                            <textarea class="form-control" id="ssoGroupRoles" rows="3"
+                                placeholder="comics-admins=owner&#10;comics-staff=clerk"></textarea>
+                            <small class="form-text text-muted">One <code>group=role</code> per line (owner, clerk or
+                                reader). The highest role wins. Accounts the proxy created follow their groups at
+                                every visit; accounts you create on the Users page keep the role you gave them.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoDefaultRole" class="form-label">Role when no group matches</label>
+                            <select class="form-select" id="ssoDefaultRole">
+                                <option value="reader">Reader</option>
+                                <option value="clerk">Clerk</option>
+                                <option value="none">No access</option>
+                            </select>
+                            <div class="form-check form-switch mt-3">
+                                <input class="form-check-input" type="checkbox" role="switch" id="ssoAutoCreate">
+                                <label class="form-check-label" for="ssoAutoCreate">Create an account at a user's first visit</label>
+                            </div>
+                            <small class="form-text text-muted">A new Reader or Clerk sees nothing until you grant
+                                folders on the Users page.</small>
+                        </div>
+                        <div class="col-md-12">
+                            <div class="border rounded p-3 small" id="ssoReadout" aria-live="polite">Checking this request...</div>
+                        </div>
+                        <div class="col-md-12">
+                            <button type="button" class="btn btn-primary" id="saveSsoBtn" onclick="saveSsoSettings()">
+                                Save Single Sign-On
+                            </button>
+                            <small class="form-text text-muted ms-2">Unrelated to Custom Headers on the Download and
+                                API tab, which CLU sends on its own download requests.</small>
                         </div>
                     </div>
                 </div>
@@ -2749,6 +2832,102 @@
             btn.textContent = label;
         }
     }
+
+    // ---- Single sign-on (core/sso.py). Its own load and save: the server
+    // refuses to switch it on unless the settings recognise this very request.
+    const SSO_FIELDS = {
+        enabled: 'ssoEnabled', trustedProxies: 'ssoTrustedProxies', userHeader: 'ssoUserHeader',
+        groupsHeader: 'ssoGroupsHeader', groupRoles: 'ssoGroupRoles', defaultRole: 'ssoDefaultRole',
+        autoCreate: 'ssoAutoCreate', logoutUrl: 'ssoLogoutUrl'
+    };
+    let ssoWasEnabled = false;
+
+    function renderSsoSettings(data) {
+        for (const [name, id] of Object.entries(SSO_FIELDS)) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            if (el.type === 'checkbox') el.checked = !!data[name];
+            else if (name === 'groupRoles') el.value = String(data[name] || '').split(',').map(s => s.trim()).filter(Boolean).join('\n');
+            else el.value = data[name] ?? '';
+        }
+        ssoWasEnabled = !!data.enabled;
+        document.getElementById('ssoEnvNotice')?.classList.toggle('d-none', !data.disabledByEnv);
+
+        const box = document.getElementById('ssoReadout');
+        const seen = data.request || {};
+        if (!box) return;
+        const lines = [];
+        lines.push('This request reached CLU from ' + (seen.peer || 'an unknown address') +
+            (seen.peerTrusted ? ', a trusted proxy.' : ', which is not in the saved trusted list.'));
+        if (seen.recognised) {
+            lines.push('It is signed in as ' + seen.username +
+                (seen.groups && seen.groups.length ? ' (groups: ' + seen.groups.join(', ') + ')' : '') +
+                (seen.role ? ', mapped to ' + seen.role + '.' : ', which maps to no access.'));
+        } else if (seen.peerTrusted) {
+            lines.push('It carries no usable username header.');
+        }
+        lines.push(data.active ? 'Single sign-on is on.' : 'Single sign-on is off.');
+        box.replaceChildren(...lines.map(text => {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div;
+        }));
+    }
+
+    async function loadSsoSettings() {
+        if (!document.getElementById('ssoPanel')) return;
+        try {
+            const response = await fetch('/api/admin/sso');
+            const data = await response.json();
+            if (data.success) renderSsoSettings(data);
+        } catch (e) {
+            const box = document.getElementById('ssoReadout');
+            if (box) box.textContent = 'Could not load the single sign-on settings: ' + e.message;
+        }
+    }
+
+    async function saveSsoSettings() {
+        const data = {};
+        for (const [name, id] of Object.entries(SSO_FIELDS)) {
+            const el = document.getElementById(id);
+            data[name] = el.type === 'checkbox' ? el.checked : el.value;
+        }
+        data.groupRoles = data.groupRoles.split('\n').map(s => s.trim()).filter(Boolean).join(',');
+
+        if (data.enabled && !ssoWasEnabled) {
+            const ok = await CLU.confirm({
+                title: 'Switch on single sign-on?',
+                message: 'From now on CLU signs in whoever the proxy names, and a request that does not come through the proxy must log in with a CLU password.',
+                detail: 'The account the proxy names for you becomes a Store Owner. Set CLU_SSO_DISABLED=1 on the container to switch this off without signing in.',
+                confirmText: 'Switch on'
+            });
+            if (!ok) return;
+        }
+
+        const btn = document.getElementById('saveSsoBtn');
+        btn.disabled = true;
+        try {
+            const response = await fetch('/api/admin/sso', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+            });
+            const result = await response.json();
+            if (!result.success) {
+                CLU.toast(result.error || 'Could not save single sign-on', 'error');
+                return;
+            }
+            renderSsoSettings(result);
+            CLU.toast(result.message ? 'Single sign-on saved. ' + result.message : 'Single sign-on saved', 'success');
+            if (result.warning) CLU.toast(result.warning, 'warning');
+        } catch (e) {
+            CLU.toast('Could not save single sign-on: ' + e.message, 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', loadSsoSettings);
 
     async function saveSystemPerfSettings() {
         const data = {

@@ -20,6 +20,7 @@ from flask import (
     Blueprint,
     current_app,
     g,
+    has_request_context,
     jsonify,
     redirect,
     render_template,
@@ -28,12 +29,14 @@ from flask import (
     url_for,
 )
 
+from core import sso
 from core.auth import (
     check_request_permitted,
     current_user,
     is_login_required,
     load_current_user,
     path_matches_prefix,
+    sso_outcome,
 )
 from core.auth_throttle import (
     SCOPE_LOGIN,
@@ -46,6 +49,7 @@ from core.request_origin import check_current_request
 from helpers.redirects import login_next_target, safe_redirect_target
 from helpers.paging import PAGE_SIZES, DEFAULT_PER_PAGE, COLLECTION_DEFAULT_PER_PAGE
 from core.database import (
+    accounts_have_password,
     create_api_token,
     delete_api_token,
     delete_user_setting,
@@ -164,6 +168,17 @@ def _inject_theme_assets():
         "page_width": _resolve_request_page_width(),
         "page_width_shell": shell_classes,
         "page_width_chrome": chrome_container,
+        # Signed in by a reverse proxy's header (core/sso.py): there is no
+        # session to end, so header.html offers the proxy's sign-out URL.
+        **_sso_template_values(),
+    }
+
+
+def _sso_template_values():
+    signed_in = has_request_context() and sso_outcome()[1] is not None
+    return {
+        "sso_signed_in": signed_in,
+        "sso_logout_url": sso.current_config().logout_url if signed_in else "",
     }
 
 
@@ -273,6 +288,14 @@ def require_login():
         return None
 
     if user is None:
+        # The proxy vouched for someone CLU will not let in (disabled, no
+        # group with access, no account). A login form would be a dead end:
+        # they are already signed in, as far as the proxy is concerned.
+        _identity, _user, refusal = sso_outcome()
+        if refusal:
+            if request.path.startswith(("/api/", "/opds")):
+                return jsonify({"error": "forbidden", "message": refusal}), 403
+            return render_template("login.html", error=None, sso_refusal=refusal), 403
         # API namespaces get a JSON 401; browser routes redirect to login.
         if request.path.startswith(("/api/", "/opds")):
             return jsonify({"error": "unauthorized"}), 401
@@ -301,6 +324,7 @@ def _reset_request_identity(exc=None):
     ``_clu_page_width`` likewise.
     """
     g.pop("current_user", None)
+    g.pop("_clu_sso", None)
     g.pop("_clu_theme", None)
     g.pop("_clu_page_width", None)
 
@@ -308,6 +332,9 @@ def _reset_request_identity(exc=None):
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
     if not is_login_required():
+        return redirect(url_for("index"))
+    # Already signed in by the proxy: the form has nothing to add.
+    if request.method == "GET" and sso_outcome()[1] is not None:
         return redirect(url_for("index"))
 
     error = None
@@ -346,7 +373,12 @@ def login():
 
         error = "Invalid username or password."
 
-    return render_template("login.html", error=error)
+    return render_template("login.html", error=error, sso_only=_sso_only())
+
+
+def _sso_only():
+    """True when single sign-on is on and no account could use the form."""
+    return sso.is_enabled() and not accounts_have_password()
 
 
 @auth_bp.route("/logout", methods=["GET", "POST"])

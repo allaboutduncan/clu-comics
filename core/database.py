@@ -1923,9 +1923,18 @@ def _init_db_locked():
                 is_active     INTEGER DEFAULT 1,
                 needs_setup   INTEGER DEFAULT 0,
                 created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                last_login_at TIMESTAMP
+                last_login_at TIMESTAMP,
+                auth_source   TEXT NOT NULL DEFAULT 'local'
             )
         """)
+        # 'sso' marks an account created by a reverse proxy's identity header
+        # (core/sso.py): its role follows the proxy's groups. Every account
+        # that predates the column is 'local'.
+        c.execute("PRAGMA table_info(users)")
+        if "auth_source" not in [row[1] for row in c.fetchall()]:
+            c.execute(
+                "ALTER TABLE users ADD COLUMN auth_source TEXT NOT NULL DEFAULT 'local'"
+            )
 
         # Per-user library access grants. Absence of a row = no access for
         # non-owners; owners bypass this table entirely (see core/auth.py).
@@ -10104,7 +10113,7 @@ def _hash_token(token):
 
 
 def create_user(username, password=None, role="reader", display_name=None,
-                email=None, needs_setup=0):
+                email=None, needs_setup=0, auth_source="local"):
     """Insert a user and return the new user's id (or None on failure).
 
     ``password`` is hashed with werkzeug when provided; pass None to create a
@@ -10121,10 +10130,11 @@ def create_user(username, password=None, role="reader", display_name=None,
         c.execute(
             """
             INSERT INTO users (username, password_hash, role, display_name,
-                               email, needs_setup)
-            VALUES (?, ?, ?, ?, ?, ?)
+                               email, needs_setup, auth_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (username, pw_hash, role, display_name, email, 1 if needs_setup else 0),
+            (username, pw_hash, role, display_name, email,
+             1 if needs_setup else 0, auth_source or "local"),
         )
         conn.commit()
         return c.lastrowid
@@ -10240,6 +10250,26 @@ def accounts_require_login():
     answer = total > 1 or with_password > 0
     _accounts_require_login_last = answer
     return answer
+
+
+def accounts_have_password():
+    """True when at least one active account could use the login form.
+
+    Asked only by the login page while single sign-on is on, to choose between
+    the form and a "sign in through your proxy" notice. A failed read answers
+    True: the form is the harmless one of the two to show by mistake.
+    """
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return True
+            row = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE is_active = 1 AND "
+                "password_hash IS NOT NULL AND password_hash != ''"
+            ).fetchone()
+        return bool(row and row[0])
+    except Exception:
+        return True
 
 
 def count_owners_who_can_sign_in():
@@ -10627,7 +10657,7 @@ def set_user_folders(user_id, paths):
 
 _USER_PUBLIC_COLUMNS = (
     "id, username, role, display_name, email, is_active, needs_setup, "
-    "created_at, last_login_at"
+    "created_at, last_login_at, auth_source"
 )
 
 
@@ -10662,7 +10692,7 @@ def count_owners():
 
 
 def update_user(user_id, role=None, display_name=None, email=None,
-                is_active=None, username=None):
+                is_active=None, username=None, needs_setup=None):
     """Patch a user's fields. Only non-None args are applied. Returns True if a
     row was updated (False on no-op or a username-uniqueness collision)."""
     fields, values = [], []
@@ -10681,6 +10711,9 @@ def update_user(user_id, role=None, display_name=None, email=None,
     if is_active is not None:
         fields.append("is_active = ?")
         values.append(1 if is_active else 0)
+    if needs_setup is not None:
+        fields.append("needs_setup = ?")
+        values.append(1 if needs_setup else 0)
     if not fields:
         return False
 
@@ -10747,7 +10780,12 @@ def adopt_env_credentials_for_placeholder_owner():
         # log in does not (it leaves /config and user management unreachable).
         from core.auth import is_login_required  # local: core.auth imports us
 
-        if is_login_required() and count_owners_who_can_sign_in() == 0:
+        from core import sso  # local: keeps this module free of it at import
+
+        # With single sign-on the owner signs in through the proxy and needs
+        # no password, so there is nothing to report.
+        if (is_login_required() and not sso.is_enabled()
+                and count_owners_who_can_sign_in() == 0):
             # Say so at startup rather than leaving the operator to guess from
             # a login screen that rejects every password.
             app_logger.error(

@@ -222,6 +222,29 @@ Things that look arbitrary and are not:
 - Asserted in `tests/unit/test_settings.py` (schema covers every legacy key, no
   module writes the ini) and `tests/unit/test_config.py`.
 
+### Trusted-header single sign-on (`core/sso.py`, #860)
+
+Opt-in (`SSO_*` settings, saved only through `/api/admin/sso`). A request whose
+TCP peer is a listed proxy and which carries the user header is that user.
+
+- **The peer is `sso.socket_peer()`, never `request.remote_addr`**: ProxyFix
+  takes that from `X-Forwarded-For`, which a direct client can write.
+- **A header sign-in never sets a session cookie** (it would work around the
+  proxy). `_keep_acting_owner_signed_in` skips header users for that reason.
+- **`is_login_required()` is True while it is on**, so nothing falls back to
+  the implicit owner. A trusted header wins over a session; a refused one is a
+  403, not the session's user.
+- **Switching it on is refused unless the new settings recognise the saving
+  request**, and that user becomes an owner. `CLU_SSO_DISABLED=1` is the way
+  back in.
+- `users.auth_source='sso'` marks an account the proxy created; only those
+  follow the group map. The last owner is never demoted.
+- **Not the `custom_headers` setting.** That one is outbound (`core/url_guard.py`)
+  and neither reads the other; `/download` stays login-exempt for the extension.
+  `/opds`, `/api/v1/` and `/api/insights` never read the headers.
+- Tests: `tests/unit/test_sso.py`, `tests/routes/test_sso_login.py`,
+  `tests/routes/test_sso_admin.py`.
+
 ## Docker Environment
 
 - Base: `python:3.14-slim-bookworm`

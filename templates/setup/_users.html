@@ -1,14 +1,16 @@
 {# Step: Users. The owner password through /api/admin/setup-owner, one more
    account through /api/admin/users. A password is what turns login on
    (core.auth.is_login_required): the owner's, or the second account's, which
-   always has one. There is no setting for it. #}
+   always has one. The one setting that also turns it on is single sign-on
+   from a reverse proxy (core/sso.py), which lives in Settings. #}
 <section class="card shadow-sm setup-step d-none" data-step="users">
   <div class="card-body">
     <h4 class="card-title">Users and sharing</h4>
     <p class="text-muted step-what">
       Until an account has a password, CLU needs no login: whoever opens it is the owner. Set an
       owner password and everyone has to log in. Add more accounts and each person gets their own
-      reading progress, lists and permissions.
+      reading progress, lists and permissions. If an auth proxy such as Authentik or Authelia sits
+      in front of CLU, it can sign people in instead: Settings, System and Performance, Single Sign-On.
     </p>
 
     <div class="alert alert-info small d-none" id="users-state"></div>

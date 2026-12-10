@@ -6,7 +6,8 @@ this". It is deliberately additive: until a password is set on any account
 (and while only one account exists) the app runs in *implicit-owner* mode —
 every request is treated as the Store Owner and no login is required — so a
 single-user install that never set a password behaves exactly as before. A
-password means login (see is_login_required).
+password means login (see is_login_required), and so does trusted-header
+single sign-on (core/sso.py).
 
 Role hierarchy (ascending privilege):
 
@@ -24,6 +25,7 @@ import os
 
 from flask import g, request, redirect, url_for, jsonify, flash
 
+from core import sso
 from core.database import (
     accounts_require_login,
     get_owner_user,
@@ -55,19 +57,50 @@ def is_login_required():
     env gate is configured. Only an install where no password was ever set
     stays login-free, with everyone acting as the owner
     (core.database.accounts_require_login).
+
+    Also True while trusted-header single sign-on is on (core/sso.py): a
+    request that did not come through the proxy must never be the implicit
+    owner, whether or not any account has a password.
     """
     if os.environ.get("CLU_USERNAME") and os.environ.get("CLU_PASSWORD"):
+        return True
+    if sso.is_enabled():
         return True
     return accounts_require_login()
 
 
-def resolve_current_user():
-    """Resolve the effective user for this request without touching ``g``.
+def sso_outcome():
+    """``(identity, user, refusal)`` for a proxy-asserted sign-in, memoised.
 
-    Session-authenticated user if present; otherwise the implicit owner when
-    login is not required; otherwise None (anonymous / must log in).
+    ``identity`` is None for every request that is not one (SSO off, the peer
+    is not a trusted proxy, no user header). Otherwise exactly one of ``user``
+    and ``refusal`` is set. Cached on ``g`` and cleared at teardown with the
+    rest of the request identity (routes/auth.py).
+    """
+    cached = getattr(g, "_clu_sso", None)
+    if cached is None:
+        identity = sso.header_identity(request)
+        if identity is None:
+            cached = (None, None, None)
+        else:
+            cached = (identity,) + sso.user_for_identity(identity)
+        g._clu_sso = cached
+    return cached
+
+
+def resolve_current_user():
+    """Resolve the effective user for this request.
+
+    The user a trusted proxy names, when there is one: it wins over a session
+    cookie, and a refused one is nobody (never the session's user). Otherwise
+    the session-authenticated user if present; otherwise the implicit owner
+    when login is not required; otherwise None (anonymous / must log in).
     """
     from flask import session
+
+    identity, sso_user, _refusal = sso_outcome()
+    if identity is not None:
+        return sso_user
 
     uid = session.get("user_id")
     if uid:

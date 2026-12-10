@@ -199,8 +199,9 @@
            in implicit-owner mode current_user resolves to the owner even though
            nobody logged in, and "signed in as owner" would be misleading there.
            The g.get() half is defensive — a session pointing at a deleted user
-           would otherwise 500 every page. #}
-        {% if session.get('user_id') and g.get('current_user') %}
+           would otherwise 500 every page. sso_signed_in is the other way to be
+           signed in: by a reverse proxy's header, with no session (core/sso.py). #}
+        {% if (session.get('user_id') or sso_signed_in) and g.get('current_user') %}
         <li class="nav-item dropdown">
           <a class="nav-link dropdown-toggle d-flex align-items-center" href="#" id="userMenu" role="button"
             data-bs-toggle="dropdown" aria-expanded="false">
@@ -220,6 +221,18 @@
                 <i class="bi bi-key me-2"></i>API Tokens
               </a>
             </li>
+            {% if sso_signed_in %}
+            {# Nothing of CLU's to end: the proxy holds the sign-in. Offer its
+               sign-out URL when the owner configured one. #}
+            {% if sso_logout_url %}
+            <li><hr class="dropdown-divider"></li>
+            <li>
+              <a href="{{ sso_logout_url }}" class="dropdown-item text-danger" rel="noopener">
+                <i class="bi bi-box-arrow-right me-2"></i>Logout
+              </a>
+            </li>
+            {% endif %}
+            {% else %}
             <li><hr class="dropdown-divider"></li>
             <li>
               {# A POST: a cross-site link or image must not be able to log you out. #}
@@ -229,6 +242,7 @@
                 </button>
               </form>
             </li>
+            {% endif %}
           </ul>
         </li>
         {% endif %}
