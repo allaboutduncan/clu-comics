@@ -350,6 +350,7 @@ def _file_entries(files):
             'issued': file_info.get('issued'),
             'publisher': file_info.get('publisher'),
             'authors': file_info.get('authors') or [],
+            'content': file_info.get('content'),
         }
         row = indexed.get(path)
         if row is None:
@@ -537,12 +538,20 @@ def root():
         },
         {
             'id': generate_feed_id('/opds/to-read'),
-            'title': 'Reading List',
+            'title': 'Want to Read',
             'updated': get_timestamp(),
             'type': 'navigation',
             'href': url_for('opds.to_read', _external=True),
-            'thumbnail_url': None
-        }
+            'content': 'Issues and folders you marked to read',
+        },
+        {
+            'id': generate_feed_id('/opds/on-the-stack'),
+            'title': 'On the Stack',
+            'updated': get_timestamp(),
+            'type': 'navigation',
+            'href': url_for('opds.on_the_stack', _external=True),
+            'content': 'The next unread issue of each series and reading list you follow',
+        },
     ]
 
     return _feed_response(
@@ -693,13 +702,73 @@ def to_read():
     return _feed_response(
         entries,
         feed_id=generate_feed_id('/opds/to-read'),
-        feed_title='Reading List',
+        feed_title='Want to Read',
         updated=get_timestamp(),
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.to_read', _external=True),
         parent_url=url_for('opds.root', _external=True),
         paging=_paging(total, page, 'opds.to_read'),
     )
+
+
+# The most stack entries one user is shown, as on the web's full-page view.
+STACK_LIMIT = 100
+
+
+@opds_bp.route('/on-the-stack')
+def on_the_stack():
+    """On the Stack: the next unread issue of each subscribed series and each
+    bookmarked reading list, most recently read first."""
+    from flask import g
+    from core.auth import filter_paths_for_user
+    from core.database import get_stack_items
+
+    try:
+        items = get_stack_items(limit=STACK_LIMIT)
+    except Exception as e:
+        app_logger.error(f"Error getting on-the-stack items: {e}")
+        items = []
+    # A next-up issue in a folder the user cannot read is not named.
+    items = filter_paths_for_user(getattr(g, 'current_user', None), items, key='file_path')
+
+    page = _page_arg()
+    listed = []
+    for item in _page_slice(items, page):
+        path = item.get('file_path') or ''
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            size = os.path.getsize(path)
+        except (OSError, IOError):
+            size = 0
+        list_name = item.get('reading_list_name')
+        listed.append({
+            'name': item.get('file_name') or os.path.basename(path),
+            'path': path,
+            'size': size,
+            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
+            'title': issue_title({
+                'series': item.get('series_name'),
+                'number': item.get('issue_number'),
+                'name': item.get('file_name'),
+                'path': path,
+            }),
+            'content': f'Next in {list_name}' if list_name else 'Next in this series',
+            'updated': atom_date(item.get('last_read_at') or item.get('added_at')),
+        })
+
+    response = _feed_response(
+        _file_entries(listed),
+        feed_id=generate_feed_id('/opds/on-the-stack'),
+        feed_title='On the Stack',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.on_the_stack', _external=True),
+        parent_url=url_for('opds.root', _external=True),
+        paging=_paging(len(items), page, 'opds.on_the_stack'),
+    )
+    # A list of issues even when it is empty.
+    response.mimetype = OPDS_ACQUISITION_MIME
+    return response
 
 
 # ---------------------------------------------------------------------------
