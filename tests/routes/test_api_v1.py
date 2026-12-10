@@ -370,6 +370,21 @@ class TestPages:
     def test_page_requires_token(self, with_token, seeded_file, client):
         assert client.get(f"/api/v1/issue/{seeded_file['id']}/page/0").status_code == 401
 
+    def test_issue_detail_returns_the_summary(self, auth_headers, seeded_file, client):
+        conn = get_db_connection()
+        try:
+            conn.execute("UPDATE file_index SET ci_summary = ? WHERE id = ?",
+                         ("Bruce Wayne returns.", seeded_file["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        body = client.get(f"/api/v1/issue/{seeded_file['id']}", headers=auth_headers).get_json()
+        assert body["metadata"]["summary"] == "Bruce Wayne returns."
+
+    def test_issue_detail_summary_is_blank_when_unread(self, auth_headers, seeded_file, client):
+        body = client.get(f"/api/v1/issue/{seeded_file['id']}", headers=auth_headers).get_json()
+        assert body["metadata"]["summary"] == ""
+
     def test_cover_is_page_zero(self, auth_headers, seeded_file, client):
         resp = client.get(f"/api/v1/issue/{seeded_file['id']}/cover", headers=auth_headers)
         assert resp.status_code == 200

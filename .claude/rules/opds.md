@@ -70,6 +70,24 @@ Things that look arbitrary and are not:
   query under `MIN_SEARCH_LENGTH` is an empty feed, not an error. Every feed
   links to `/opds/opensearch.xml`; its `{searchTerms}` placeholder is appended
   after `url_for` for the same reason as the stream's.
+- **Publishers, series and issues come from ComicInfo, not folders**
+  (`/opds/publishers` → `/opds/series?publisher=` → `/opds/issues?series=`,
+  all over `metadata_browse`, the query behind the web library). So they list
+  `.cbz`/`.cbr` only, a CBR has no metadata until it is converted (the scanner
+  reads zips), and series are grouped on `(ci_series, ci_publisher)`: the
+  series link carries both, and an issue entry is titled `Series #Number:
+  Title` from the stored `<Number>` verbatim (a blank number is left out, never
+  a bare `#`). Folder browse still lists everything and titles by file name.
+  Search results use the same entry builder, so a tagged result is titled from
+  its ComicInfo too.
+- **`file_index.ci_summary` follows `ci_provider`'s contract**: NULL = not read
+  yet, `''` = read and there is none. The NULL puts an already-scanned comic
+  into the idle id backfill (`get_files_needing_metronid_backfill`), so an
+  existing library fills in on its own, one archive read per comic, at the
+  scanner's lowest priority. `update_file_index_from_comicinfo` writes it with
+  `COALESCE`: a dict that does not name a Summary says nothing about the one a
+  merge kept in the archive. It is rendered as `<summary type="text">`, escaped
+  by the template; never mark it safe.
 - **The to-read feed applies folder grants.** A list can name something the
   user has since lost access to, and its name is not shown either. A library
   grant with no folder picks grants nothing.
@@ -101,6 +119,8 @@ API's cover sorted differently from the reader.
 - `core/thumbnail_cache.py` still picks its cover with its own lexical sort.
   Changing it would change covers already cached on every install; leave it.
 
-Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`, `tests/unit/test_comic_pages.py`,
+Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`,
+`tests/routes/test_opds_navigation.py`, `TestSummaryColumn` in
+`tests/integration/test_database_file_index.py`, `tests/unit/test_comic_pages.py`,
 `tests/routes/test_reader_page_routes.py`, `TestPages` in
 `tests/routes/test_api_v1.py`.

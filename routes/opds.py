@@ -28,6 +28,11 @@ Things that look arbitrary and are not:
 - **Search is the metadata browser's search** (``metadata_browse``): it matches
   the file name, the series and the title, and applies folder grants in SQL, so
   a result is never dropped after the page was cut.
+- **Publishers, series and issues come from ComicInfo, not folders**
+  (``metadata_browse``, the same query the web library and the token API's
+  metadata mode use). They list ``.cbz``/``.cbr`` only, and a CBR carries no
+  metadata until it is converted, because the scanner reads zips. Folder
+  browse still lists everything.
 - **Fetching a page records nothing.** Reader apps fetch pages ahead of the one
   on screen, so a fetch is not evidence of reading. The feed reports the saved
   position (``pse:lastRead``); it is written only by CLU's reader and
@@ -335,11 +340,16 @@ def _file_entries(files):
         path = file_info['path']
         entry = {
             'id': generate_feed_id(path),
-            'title': file_info['name'],
+            'title': file_info.get('title') or file_info['name'],
             'updated': file_info.get('updated') or get_timestamp(),
             'type': 'acquisition',
             'mime_type': file_info['mime_type'],
             'size': file_info.get('size'),
+            # Present only for entries built from ComicInfo (_issue_files).
+            'summary': file_info.get('summary'),
+            'issued': file_info.get('issued'),
+            'publisher': file_info.get('publisher'),
+            'authors': file_info.get('authors') or [],
         }
         row = indexed.get(path)
         if row is None:
@@ -367,6 +377,84 @@ def _file_entries(files):
                 entry['last_read_date'] = atom_date(position.get('updated_at'))
         entries.append(entry)
     return entries
+
+
+def issue_title(item):
+    """``Series #Number: Title`` from ComicInfo, or the file name without it.
+
+    The number is the stored ``<Number>`` verbatim: it is free text ("1.MU",
+    "-1"), and a blank one is simply left out rather than shown as a bare ``#``.
+    """
+    series = (item.get('series') or '').strip()
+    if not series:
+        return item.get('name') or os.path.basename(item.get('path') or '')
+    title = series
+    number = str(item.get('number') or '').strip()
+    if number:
+        title += f' #{number}'
+    subtitle = (item.get('title') or '').strip()
+    if subtitle and subtitle.lower() != series.lower():
+        title += f': {subtitle}'
+    return title
+
+
+def _issue_files(items):
+    """``metadata_browse`` issue rows as the dicts ``_file_entries`` takes."""
+    listed = []
+    for item in items:
+        path = item.get('path') or ''
+        ext = os.path.splitext(path)[1].lower()
+        year = str(item.get('year') or '').strip()
+        writers = [w.strip() for w in str(item.get('writer') or '').split(',')]
+        listed.append({
+            'name': item.get('name') or os.path.basename(path),
+            'path': path,
+            'size': item.get('size'),
+            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
+            'title': issue_title(item),
+            'summary': (item.get('summary') or '').strip() or None,
+            'issued': year if year.isdigit() and len(year) == 4 else None,
+            'publisher': (item.get('publisher') or '').strip() or None,
+            'authors': [w for w in writers if w],
+        })
+    return listed
+
+
+def _group_entries(items, href_for, title_for):
+    """Navigation entries for publisher or series rows of ``metadata_browse``.
+
+    Each row names one comic as its cover (``cover_path``); the ids for a whole
+    page of them are one lookup.
+    """
+    from core.thumbnail_cache import can_thumbnail
+
+    covers = rows_for_paths([i['cover_path'] for i in items if i.get('cover_path')])
+    entries = []
+    for item in items:
+        href = href_for(item)
+        count = item.get('count') or 0
+        entry = {
+            'id': generate_feed_id(href),
+            'title': title_for(item),
+            'updated': get_timestamp(),
+            'type': 'navigation',
+            'href': href,
+            'content': f"{count} issue{'' if count == 1 else 's'}",
+        }
+        cover = covers.get(item.get('cover_path'))
+        if cover and can_thumbnail(item['cover_path']):
+            entry['thumbnail_url'] = url_for('opds.cover', file_id=cover['id'], _external=True)
+            entry['thumbnail_type'] = 'image/jpeg'
+        entries.append(entry)
+    return entries
+
+
+def _user_prefixes():
+    """The requesting user's folder scope for ``metadata_browse``."""
+    from flask import g
+    from core.auth import accessible_folder_prefixes
+
+    return accessible_folder_prefixes(getattr(g, 'current_user', None))
 
 
 def _page_arg():
@@ -420,15 +508,32 @@ def _feed_response(entries, paging=None, **context):
 
 @opds_bp.route('/')
 def root():
-    """Root OPDS catalog with navigation to Browse and Reading List."""
+    """Root OPDS catalog: publishers and series from ComicInfo, the folder
+    tree, and the user's reading list."""
     entries = [
         {
+            'id': generate_feed_id('/opds/publishers'),
+            'title': 'Publishers',
+            'updated': get_timestamp(),
+            'type': 'navigation',
+            'href': url_for('opds.publishers', _external=True),
+            'content': 'Browse by publisher, then series',
+        },
+        {
+            'id': generate_feed_id('/opds/series'),
+            'title': 'Series',
+            'updated': get_timestamp(),
+            'type': 'navigation',
+            'href': url_for('opds.series', _external=True),
+            'content': 'Every series, A to Z',
+        },
+        {
             'id': generate_feed_id('/opds/browse'),
-            'title': 'Browse',
+            'title': 'Folders',
             'updated': get_timestamp(),
             'type': 'navigation',
             'href': url_for('opds.browse', _external=True),
-            'thumbnail_url': None
+            'content': 'Browse the library folders',
         },
         {
             'id': generate_feed_id('/opds/to-read'),
@@ -614,8 +719,6 @@ def opensearch():
 @opds_bp.route('/search')
 def search():
     """Issues whose file name, series or title contains ``q``."""
-    from flask import g
-    from core.auth import accessible_folder_prefixes
     from core.database import metadata_browse
 
     query = (request.args.get('q') or '').strip()
@@ -625,20 +728,9 @@ def search():
         result = metadata_browse(
             'issue', {'search': query},
             offset=(page - 1) * OPDS_PAGE_SIZE, limit=OPDS_PAGE_SIZE,
-            allowed_prefixes=accessible_folder_prefixes(getattr(g, 'current_user', None)),
+            allowed_prefixes=_user_prefixes(),
         )
         items, total = result.get('items') or [], result.get('total') or 0
-
-    listed = []
-    for item in items:
-        path = item.get('path') or ''
-        ext = os.path.splitext(path)[1].lower()
-        listed.append({
-            'name': item.get('name') or os.path.basename(path),
-            'path': path,
-            'size': item.get('size'),
-            'mime_type': COMIC_MIME_TYPES.get(ext, 'application/octet-stream'),
-        })
 
     xml_context = dict(
         feed_id=generate_feed_id('/opds/search?q=' + query),
@@ -649,8 +741,110 @@ def search():
         parent_url=url_for('opds.root', _external=True),
         paging=_paging(total, page, 'opds.search', q=query),
     )
-    response = _feed_response(_file_entries(listed), **xml_context)
+    response = _feed_response(_file_entries(_issue_files(items)), **xml_context)
     # A result feed lists files even when it is empty.
+    response.mimetype = OPDS_ACQUISITION_MIME
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Publishers, series and issues, from ComicInfo
+# ---------------------------------------------------------------------------
+
+
+def _browse_page(axis, filters, page):
+    """One feed page of ``metadata_browse`` for the requesting user."""
+    from core.database import metadata_browse
+
+    result = metadata_browse(
+        axis, filters,
+        offset=(page - 1) * OPDS_PAGE_SIZE, limit=OPDS_PAGE_SIZE,
+        allowed_prefixes=_user_prefixes(),
+    )
+    return result.get('items') or [], result.get('total') or 0
+
+
+@opds_bp.route('/publishers')
+def publishers():
+    """Every publisher named in the library's ComicInfo."""
+    page = _page_arg()
+    items, total = _browse_page('publisher', {}, page)
+    entries = _group_entries(
+        items,
+        href_for=lambda i: url_for('opds.series', publisher=i['value'], _external=True),
+        title_for=lambda i: i['name'],
+    )
+    return _feed_response(
+        entries,
+        feed_id=generate_feed_id('/opds/publishers'),
+        feed_title='Publishers',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.publishers', _external=True),
+        parent_url=url_for('opds.root', _external=True),
+        paging=_paging(total, page, 'opds.publishers'),
+    )
+
+
+@opds_bp.route('/series')
+def series():
+    """Series, for one publisher (``?publisher=``) or for the whole library."""
+    publisher = (request.args.get('publisher') or '').strip()
+    page = _page_arg()
+    filters = {'publisher': [publisher]} if publisher else {}
+    items, total = _browse_page('series', filters, page)
+
+    def href_for(item):
+        args = {'series': item['value']}
+        if item.get('publisher'):
+            args['publisher'] = item['publisher']
+        return url_for('opds.issues', _external=True, **args)
+
+    def title_for(item):
+        # The start year tells two volumes of one title apart.
+        return f"{item['name']} ({item['year']})" if item.get('year') else item['name']
+
+    args = {'publisher': publisher} if publisher else {}
+    return _feed_response(
+        _group_entries(items, href_for, title_for),
+        feed_id=generate_feed_id('/opds/series?publisher=' + publisher),
+        feed_title=publisher or 'Series',
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.series', _external=True, **args),
+        parent_url=url_for('opds.publishers' if publisher else 'opds.root', _external=True),
+        paging=_paging(total, page, 'opds.series', **args),
+    )
+
+
+@opds_bp.route('/issues')
+def issues():
+    """The issues of one series (``?series=``, optionally ``&publisher=``), in
+    issue order."""
+    series_name = (request.args.get('series') or '').strip()
+    publisher = (request.args.get('publisher') or '').strip()
+    if not series_name:
+        return Response("Missing series", status=400, mimetype="text/plain")
+
+    page = _page_arg()
+    filters = {'series': [series_name]}
+    args = {'series': series_name}
+    if publisher:
+        filters['publisher'] = [publisher]
+        args['publisher'] = publisher
+    items, total = _browse_page('issue', filters, page)
+
+    parent_args = {'publisher': publisher} if publisher else {}
+    response = _feed_response(
+        _file_entries(_issue_files(items)),
+        feed_id=generate_feed_id('/opds/issues?' + publisher + '/' + series_name),
+        feed_title=series_name,
+        updated=get_timestamp(),
+        start_url=url_for('opds.root', _external=True),
+        self_url=url_for('opds.issues', _external=True, **args),
+        parent_url=url_for('opds.series', _external=True, **parent_args),
+        paging=_paging(total, page, 'opds.issues', **args),
+    )
     response.mimetype = OPDS_ACQUISITION_MIME
     return response
 
