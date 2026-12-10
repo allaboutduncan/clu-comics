@@ -48,6 +48,7 @@ function updateFilesBulkActionBar() {
   const cbzCount = Array.from(selectedFiles).filter(f => f.toLowerCase().endsWith('.cbz')).length;
   document.getElementById('filesBulkCombine').disabled = cbzCount < 2;
   document.getElementById('filesBulkMerge').disabled = !mergeCandidates();
+  if (typeof updateFilesMoveButtons === 'function') updateFilesMoveButtons();
 }
 
 // Which panel the selection lives in, for handlers that refresh "their" panel.

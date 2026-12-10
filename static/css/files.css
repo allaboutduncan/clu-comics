@@ -429,3 +429,35 @@ body.files-bulkbar-open {
         animation: none;
     }
 }
+
+/* Select mode (files_selection.js, #715): a checkbox on every movable row,
+   shown only while select mode is on. Its look follows li.selected, so no
+   script has to keep it in sync. */
+.files-select-check {
+    display: none;
+    font-size: 1.25rem;
+    line-height: 1;
+    color: var(--bs-secondary-color);
+    text-decoration: none;
+}
+
+body.files-select-mode .files-select-check {
+    display: inline-flex;
+}
+
+.files-select-check .files-select-on,
+.list-group-item.selected .files-select-check .files-select-off {
+    display: none;
+}
+
+.list-group-item.selected .files-select-check .files-select-on {
+    display: inline;
+    color: var(--bs-primary);
+}
+
+/* Touch screens: a bigger target, and no text selection on a long tap. */
+body.files-select-mode #source-list .list-group-item,
+body.files-select-mode #destination-list .list-group-item {
+    user-select: none;
+    -webkit-user-select: none;
+}
