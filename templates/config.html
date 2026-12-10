@@ -44,31 +44,81 @@
         }
     }
 
-    /* A tab's one Save, last in the tab and kept in view at the bottom of
-       the window while the tab scrolls. Opaque, so fields pass under it. */
+    /* A section's one Save, last in the section and kept in view at the
+       bottom of the window while the section scrolls. Opaque, so fields
+       pass under it. */
     .clu-settings-save {
         position: sticky;
         bottom: 0;
         z-index: 2;
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         gap: 0.5rem;
         padding: 0.75rem 0 calc(0.75rem + env(safe-area-inset-bottom));
         background-color: var(--bs-body-bg);
         border-top: var(--bs-border-width) solid var(--bs-border-color);
     }
 
-    /* The tabs stay on one line and scroll sideways when they do not fit,
-       instead of wrapping into a block that fills a phone's first screen.
-       clu-filter-scroll-always (clu-page.css) does that at every width,
-       since the tabs overflow a tablet too, and clu-page.js fades the edge
-       with more to see and keeps the active tab in view. The row is padded
-       for the focus ring at every width, but its bottom stays flush or the
-       active tab no longer sits on the tab rule. */
-    .clu-settings-tabs.clu-filter-scroll {
-        padding: 0.25rem 0.25rem 0;
-        margin: -0.25rem -0.25rem 1.5rem;
+    /* Sidebar and one section at a time, like the Guided Setup's rail. The
+       row wraps, so on a phone the sidebar sits above the section instead of
+       squeezing it. The sidebar never sticks: it can be taller than the
+       window. */
+    .clu-settings-layout {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 1.5rem 2rem;
     }
+
+    .clu-settings-nav {
+        flex: 1 1 14rem;
+        max-width: 17rem;
+    }
+
+    .clu-settings-content {
+        flex: 999 1 32rem;
+        min-width: 0;
+    }
+
+    @media (max-width: 767.98px) {
+        .clu-settings-nav {
+            max-width: none;
+        }
+    }
+
+    .clu-settings-nav-heading {
+        margin: 1rem 0 0.25rem 0.75rem;
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--bs-secondary-color);
+    }
+
+    .clu-settings-nav .nav-link {
+        display: flex;
+        align-items: center;
+        padding: 0.4rem 0.75rem;
+        color: var(--bs-body-color);
+    }
+
+    .clu-settings-nav .nav-link:hover,
+    .clu-settings-nav .nav-link:focus-visible {
+        background-color: var(--bs-tertiary-bg);
+    }
+
+    .clu-settings-nav .nav-link.active {
+        color: var(--bs-white);
+        background-color: var(--bs-primary);
+    }
+
+    .clu-settings-dirty {
+        margin-left: auto;
+        font-size: 0.5rem;
+        color: var(--bs-warning);
+    }
+
 </style>
 
 
@@ -89,62 +139,18 @@
             </button></li>
         {% endif %}
     {% endcall %}
-    <div>
+    <div class="clu-settings-layout" id="settingsLayout"
+        data-settings-url="{{ url_for('setup.api_setup_settings_save') }}"
+        data-folder-paths-url="{{ url_for('folder_monitor.api_folder_paths_set') }}"
+        data-folder-monitor-url="{{ url_for('folder_monitor.api_folder_monitor_set') }}">
+        {% include 'partials/settings_nav.html' %}
 
-        <!-- Navigation Tabs -->
-        <ul class="nav nav-tabs clu-settings-tabs clu-filter-scroll clu-filter-scroll-always" id="configTabs" role="tablist">
-            <li class="nav-item" role="presentation">
-                <button class="nav-link active" id="libraries-tab" data-bs-toggle="tab" data-bs-target="#libraries"
-                    type="button" role="tab" aria-controls="libraries" aria-selected="true">Libraries</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="file-processing-tab" data-bs-toggle="tab" data-bs-target="#file-processing"
-                    type="button" role="tab" aria-controls="file-processing" aria-selected="false">File
-                    Processing</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="download-api-tab" data-bs-toggle="tab" data-bs-target="#download-api"
-                    type="button" role="tab" aria-controls="download-api" aria-selected="false">Download and
-                    API</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="metadata-providers-tab" data-bs-toggle="tab"
-                    data-bs-target="#metadata-providers" type="button" role="tab" aria-controls="metadata-providers"
-                    aria-selected="false">Metadata
-                    Providers</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="download-clients-tab" data-bs-toggle="tab"
-                    data-bs-target="#download-clients" type="button" role="tab" aria-controls="download-clients"
-                    aria-selected="false">Download Clients</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="system-perf-tab" data-bs-toggle="tab" data-bs-target="#system-perf"
-                    type="button" role="tab" aria-controls="system-perf" aria-selected="false">System and
-                    Performance</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="database-tab" data-bs-toggle="tab" data-bs-target="#database"
-                    type="button" role="tab" aria-controls="database" aria-selected="false">Database</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="notifications-tab" data-bs-toggle="tab" data-bs-target="#notifications"
-                    type="button" role="tab" aria-controls="notifications"
-                    aria-selected="false">Notifications</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="personalization-tab" data-bs-toggle="tab" data-bs-target="#personalization"
-                    type="button" role="tab" aria-controls="personalization"
-                    aria-selected="false">Personalization (Site Defaults)</button>
-            </li>
-        </ul>
-
-        <div class="tab-content clu-neutral-buttons" id="configTabsContent">
+        <div class="clu-settings-content clu-neutral-buttons" id="settingsContent">
 
             <!-- ========================================== -->
-            <!-- TAB 0: Libraries -->
+            <!-- Libraries -->
             <!-- ========================================== -->
-            <div class="tab-pane fade show active" id="libraries" role="tabpanel" aria-labelledby="libraries-tab">
+            <section class="clu-settings-section" id="libraries" data-section-title="Libraries" aria-label="Libraries">
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">Comic Libraries</h2>
                     <p class="text-muted">Configure your comic library locations. Each library can have a custom name
@@ -172,14 +178,213 @@
                         <code>/manga</code>).
                     </div>
                 </div>
-            </div>
+            </section>
 
             <!-- ========================================== -->
-            <!-- TAB 1: File Processing -->
+            <!-- Metadata Providers -->
             <!-- ========================================== -->
-            <div class="tab-pane fade" id="file-processing" role="tabpanel" aria-labelledby="file-processing-tab">
+            <section class="clu-settings-section" id="metadata-providers" data-section-title="Metadata Providers" aria-label="Metadata Providers" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Provider Credentials</h2>
+                    <p class="text-muted">Configure API credentials for metadata providers. Credentials are stored
+                        encrypted.</p>
 
-                <!-- Folder Monitoring Configuration -->
+                    <div id="providersCredentialsList" class="mb-3">
+                        <div class="text-center py-3">
+                            <div class="spinner-border spinner-border-sm" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+                            <span class="ms-2">Loading providers...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Library Provider Settings</h2>
+                    <p class="text-muted">Configure which metadata providers to use for each library and their priority
+                        order.</p>
+
+                    <div id="libraryProvidersList" class="mb-3">
+                        <div class="text-center py-3">
+                            <div class="spinner-border spinner-border-sm" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+                            <span class="ms-2">Loading library settings...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">series.json Provider</h2>
+                    <p class="text-muted">Which provider fills <code>series.json</code> (the title, status and summary
+                        Komga reads). <strong>Auto</strong> follows each library's provider order above. If the chosen
+                        provider has no description, the next one supplies it.</p>
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <select id="seriesJsonProviderPref" class="form-select" style="max-width: 360px;" aria-label="series.json provider">
+                            <option value="auto">Auto (library provider order)</option>
+                            <option value="metron">Metron first</option>
+                            <option value="comicvine">ComicVine first</option>
+                        </select>
+                        <button type="button" class="btn btn-primary btn-sm" id="saveSeriesJsonProviderBtn" onclick="saveSeriesJsonProvider()">
+                            <i class="bi bi-floppy me-1" aria-hidden="true"></i>Save
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Metadata Rules -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="metadata-rules" data-section-title="Metadata Rules" aria-label="Metadata Rules" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Automatic Metadata</h2>
+                    <p class="text-muted">When a comic is moved into a folder that has a
+                        <code>cvinfo</code> file, CLU looks the issue up and writes
+                        <code>ComicInfo.xml</code> for it. Files that already carry metadata are
+                        never touched.</p>
+
+                    <div class="row mb-4">
+                        <div class="col-md-6">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="autoMetadataOnMove" data-setting="auto_metadata_on_move" name="autoMetadataOnMove"
+                                    {% if autoMetadataOnMove %}checked{% endif %}>
+                                <label class="form-check-label" for="autoMetadataOnMove">
+                                    Tag files automatically on move</label>
+                                <small class="form-text text-muted">
+                                    <br />Turn this off to keep moves purely as moves. Metadata can
+                                    still be fetched on demand from the Files page or a bulk
+                                    Fetch Metadata job.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3 class="h5">Metadata Match Validation</h3>
+                    <p class="text-muted">Cross-check the date of a matched issue against the year in the
+                        filename, so a wrong series match is caught instead of being written into the file.
+                        Applies to automatic lookups only &mdash; a series you pick yourself is never
+                        second-guessed.</p>
+
+                    <div class="row mb-4">
+                        <div class="col-md-4">
+                            <label for="dateCheckMode" class="form-label">Date check</label>
+                            <select class="form-select" id="dateCheckMode" data-setting="date_check_mode" name="dateCheckMode">
+                                <option value="off" {% if dateCheckMode == 'off' %}selected{% endif %}>Off</option>
+                                <option value="log" {% if dateCheckMode == 'log' %}selected{% endif %}>Log only</option>
+                                <option value="enforce" {% if dateCheckMode == 'enforce' %}selected{% endif %}>Enforce</option>
+                            </select>
+                            <small class="form-text text-muted">
+                                <br /><strong>Log only</strong> reports conflicts without changing what is written &mdash;
+                                run this first to see what the check would do to your library.
+                                <strong>Enforce</strong> sends a conflicting match for review instead of tagging the file.
+                            </small>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="dateCheckToleranceYears" class="form-label">Tolerance (years)</label>
+                            <input type="number" class="form-control" id="dateCheckToleranceYears" data-setting="date_check_tolerance_years"
+                                name="dateCheckToleranceYears" min="0" max="50"
+                                value="{{ dateCheckToleranceYears }}">
+                            <small class="form-text text-muted">
+                                <br />How far the dates may disagree before the match is treated as wrong. Cover
+                                dates, on-sale dates and reprints routinely differ by a year or two.
+                            </small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">ComicInfo.XML Update Settings</h2>
+                    <p class="text-muted">Enable/Disable features for updating or cleaning <code>ComicInfo.xml</code>
+                        files. This proecess runs on a single directory, extracts the <code>ComicInfo.xml</code> file,
+                        reads and makes updates and then recompresses the file.</p>
+
+                    <!-- Checkboxes for ComicInfo.xml options -->
+                    <div class="row">
+                        <div class="col-md-4">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" id="xmlYear" data-setting="xml_year"
+                                    name="xmlYear" {% if xmlYear %}checked{% endif %}>
+                                <label class="form-check-label" for="xmlYear">{% if xmlYear %}Disable{% else %}Enable{%
+                                    endif %} Update Volume to First Issue Year</label>
+                                <small class="form-text text-muted">
+                                    <br />Reads the alpha-numeric first file in the directory and attempts to extract
+                                    the 4-digit year from the filename.
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input xml-checkbox" type="checkbox" role="switch"
+                                    id="xmlMarkdown" data-setting="xml_markdown" name="xmlMarkdown" {% if xmlMarkdown %}checked{% endif %}>
+                                <label class="form-check-label" for="xmlMarkdown">{% if xmlMarkdown %}Disable{% else
+                                    %}Enable{% endif %} Removing ALL Markdown Content from Comments</label>
+                                <small class="form-text text-muted">
+                                    <br />If enabled, when the ComicInfo.xml update function is run, the
+                                    <code>Comments</code> will have all headers, bold text and tables removed.
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input xml-checkbox" type="checkbox" role="switch" id="xmlList" data-setting="xml_list"
+                                    name="xmlList" {% if xmlList %}checked{% endif %}>
+                                <label class="form-check-label" for="xmlList">{% if xmlList %}Disable{% else %}Enable{%
+                                    endif %} Removing 'Covers & Creators' table from Comments</label>
+                                <small class="form-text text-muted">
+                                    <br />If enabled, when the ComicInfo.xml update function is run, 'Covers & Creators'
+                                    tables will be removed from the <code>Comments</code>.
+                                </small>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+                {{ settings_save_bar('save-metadata-rules-btn', 'saveSettingsSection', 'metadata-rules') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Missing Issues -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="missing-issues" data-section-title="Missing Issues" aria-label="Missing Issues" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Missing Issue Configuration</h2>
+                    <p class="text-muted">Update these settings to ignore terms or files when the app is performing a
+                        <strong>Missing Issue</strong> scan.
+                    </p>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <label for="ignored_terms" class="form-label">Ignored Terms</label>
+                            <input type="text" name="ignored_terms" id="ignored_terms" data-setting="ignored_terms" value="{{ ignored_terms }}"
+                                class="form-control">
+                            <small class="form-text text-muted">
+                                Enter words or terms to ignore while performing a Missing Issue search. Terms must be
+                                comma-separated.
+                            </small>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="ignored_files" class="form-label">Ignored Files</label>
+                            <input type="text" name="ignored_files" id="ignored_files" data-setting="ignored_files" value="{{ ignored_files }}"
+                                class="form-control">
+                            <small class="form-text text-muted">
+                                Enter comma-separated file names to ignore when checking for missing issues (e.g.,
+                                cover.jpg, cvinfo).
+                            </small>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-missing-issues-btn', 'saveSettingsSection', 'missing-issues') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Folder Monitoring -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="folder-monitoring" data-section-title="Folder Monitoring" aria-label="Folder Monitoring" hidden>
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">Folder Monitoring</h2>
                     <p class="text-muted">Configure the <code>Watched</code> and <code>Target</code> folders. Other
@@ -228,7 +433,7 @@
                     <div class="row">
                         <div class="col-md-6">
                             <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="autoConvert"
+                                <input class="form-check-input" type="checkbox" role="switch" id="autoConvert" data-setting="autoconvert"
                                     name="autoConvert" {% if autoConvert %}checked{% endif %}>
                                 <label class="form-check-label" for="autoConvert">Auto Convert to CBZ</label>
                                 <small class="form-text text-muted">
@@ -239,7 +444,7 @@
 
                         <div class="col-md-6">
                             <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="readSubdirectories"
+                                <input class="form-check-input" type="checkbox" role="switch" id="readSubdirectories" data-setting="read_subdirectories"
                                     name="readSubdirectories" {% if readSubdirectories %}checked{% endif %}>
                                 <label class="form-check-label" for="readSubdirectories">Process Sub-Directories</label>
                                 <small class="form-text text-muted">
@@ -253,7 +458,7 @@
                     <div class="row">
                         <div class="col-md-6">
                             <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="moveDirectory"
+                                <input class="form-check-input" type="checkbox" role="switch" id="moveDirectory" data-setting="move_directory"
                                     name="moveDirectory" {% if moveDirectory %}checked{% endif %}>
                                 <label class="form-check-label" for="moveDirectory">Auto-Move Sub-Directories</label>
                                 <small class="form-text text-muted">
@@ -266,7 +471,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="consolidateDirectories" name="consolidateDirectories" {% if
+                                    id="consolidateDirectories" data-setting="consolidate_directories" name="consolidateDirectories" {% if
                                     consolidateDirectories %}checked{% endif %}>
                                 <label class="form-check-label" for="consolidateDirectories">
                                     Consolidate Single-File Directories
@@ -285,7 +490,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="autoRenameMonitor" name="autoRenameMonitor" {% if
+                                    id="autoRenameMonitor" data-setting="auto_rename_monitor" name="autoRenameMonitor" {% if
                                     autoRenameMonitor %}checked{% endif %}>
                                 <label class="form-check-label" for="autoRenameMonitor">
                                     Clean Up File Names as They Are Processed
@@ -304,7 +509,7 @@
                     <div class="row">
                         <div class="col-md-12">
                             <label for="ignored_extensions" class="form-label">Ignored Extensions</label>
-                            <input type="text" name="ignored_extensions" id="ignored_extensions"
+                            <input type="text" name="ignored_extensions" id="ignored_extensions" data-setting="ignored_extensions"
                                 value="{{ ignored_extensions }}" class="form-control">
                             <small class="form-text text-muted">
                                 Enter extensions to ignore when monitoring files (e.g., .tmp, .crdownload).
@@ -319,7 +524,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="autoCleanupOrphanFiles" name="autoCleanupOrphanFiles" {% if
+                                    id="autoCleanupOrphanFiles" data-setting="auto_cleanup_orphan_files" name="autoCleanupOrphanFiles" {% if
                                     autoCleanupOrphanFiles %}checked{% endif %}>
                                 <label class="form-check-label" for="autoCleanupOrphanFiles">Auto-Cleanup Orphan
                                     Files</label>
@@ -332,53 +537,21 @@
 
                         <div class="col-md-6">
                             <label for="cleanupIntervalHours" class="form-label">Cleanup Interval (hours)</label>
-                            <input type="number" name="cleanupIntervalHours" id="cleanupIntervalHours"
+                            <input type="number" name="cleanupIntervalHours" id="cleanupIntervalHours" data-setting="cleanup_interval_hours"
                                 value="{{ cleanupIntervalHours }}" class="form-control" min="1" max="24">
                             <small class="form-text text-muted">
                                 How often to automatically clean up orphan files (1-24 hours).
                             </small>
                         </div>
                     </div>
-
-                    <!-- Trash Can Configuration -->
-                    <hr>
-                    <h3 class="h5 mb-3"><i class="bi bi-trash3 me-2"></i>Trash Can</h3>
-                    <div class="row mb-3">
-                        <div class="col-12">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="trashEnabled" name="trashEnabled" {% if trashEnabled %}checked{% endif %}>
-                                <label class="form-check-label" for="trashEnabled">Enable Trash Can</label>
-                                <small class="form-text text-muted ms-2">
-                                    Move deleted files to trash instead of permanently deleting them.
-                                </small>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="col-md-6">
-                            <label for="trashDir" class="form-label">Trash Folder Path</label>
-                            <input type="text" name="trashDir" id="trashDir"
-                                value="{{ trashDir }}" class="form-control" placeholder="/cache/trash">
-                            <small class="form-text text-muted">
-                                Leave empty to use default (<code>/cache/trash</code>).
-                            </small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="trashMaxSizeMb" class="form-label">Max Trash Size (MB)</label>
-                            <input type="number" name="trashMaxSizeMb" id="trashMaxSizeMb"
-                                value="{{ trashMaxSizeMb }}" class="form-control" min="100" max="100000"
-                                oninput="updateTrashSizeHint()">
-                            <small class="form-text text-muted">
-                                Oldest items are automatically evicted when this limit is reached.
-                                <span id="trashSizeHint"></span>
-                            </small>
-                        </div>
-                    </div>
-
                 </div>
+                {{ settings_save_bar('save-folder-monitoring-btn', 'saveSettingsSection', 'folder-monitoring') }}
+            </section>
 
-                <!-- Directory Processing Configuration -->
+            <!-- ========================================== -->
+            <!-- File Processing -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="file-processing" data-section-title="File Processing" aria-label="File Processing" hidden>
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">Directory & File Processing Settings</h2>
                     <p class="text-muted">Settings related to Directory processing features.</p>
@@ -387,7 +560,7 @@
                     <div class="row">
                         <div class="col-md-6">
                             <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="convertSubdirectories"
+                                <input class="form-check-input" type="checkbox" role="switch" id="convertSubdirectories" data-setting="convert_subdirectories"
                                     name="convertSubdirectories" {% if convertSubdirectories %}checked{% endif %}>
                                 <label class="form-check-label" for="convertSubdirectories">Auto-Convert
                                     Sub-Directories</label>
@@ -399,7 +572,7 @@
                         </div>
                         <div class="col-md-6">
                             <label for="pdfImageFormat" class="form-label">PDF → CBZ Image Format</label>
-                            <select class="form-select" name="pdfImageFormat" id="pdfImageFormat">
+                            <select class="form-select" name="pdfImageFormat" id="pdfImageFormat" data-setting="pdf_image_format">
                                 <option value="jpeg" {% if pdfImageFormat == 'jpeg' %}selected{% endif %}>JPEG (default)</option>
                                 <option value="webp" {% if pdfImageFormat == 'webp' %}selected{% endif %}>WebP (smaller files)</option>
                             </select>
@@ -413,7 +586,7 @@
                     <div class="row mt-3">
                         <div class="col-md-6">
                             <label for="skippedFiles" class="form-label">Skipped File Types</label>
-                            <input type="text" name="skippedFiles" id="skippedFiles" value="{{ skippedFiles }}"
+                            <input type="text" name="skippedFiles" id="skippedFiles" data-setting="skipped_files" value="{{ skippedFiles }}"
                                 class="form-control">
                             <small class="form-text text-muted">
                                 When any operation unpacks a RAR/ZIP File, files with these extensions will be skipped.
@@ -423,7 +596,7 @@
 
                         <div class="col-md-6">
                             <label for="deletedFiles" class="form-label">Deleted File Types</label>
-                            <input type="text" name="deletedFiles" id="deletedFiles" value="{{ deletedFiles }}"
+                            <input type="text" name="deletedFiles" id="deletedFiles" data-setting="deleted_files" value="{{ deletedFiles }}"
                                 class="form-control">
                             <small class="form-text text-muted">
                                 When any operation unpacks a RAR/ZIP File, files with these extensions will deleted
@@ -435,7 +608,7 @@
                     <div class="row mt-3">
                         <div class="col-md-6">
                             <label for="hiddenDirectories" class="form-label">Hidden Directories</label>
-                            <input type="text" name="hiddenDirectories" id="hiddenDirectories"
+                            <input type="text" name="hiddenDirectories" id="hiddenDirectories" data-setting="hidden_directories"
                                 value="{{ hiddenDirectories | join(', ') }}" class="form-control">
                             <small class="form-text text-muted">
                                 Comma-separated list of directory names to hide from all views
@@ -446,7 +619,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch mb-2">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="autoFolderThumbnails" name="autoFolderThumbnails"
+                                    id="autoFolderThumbnails" data-setting="auto_folder_thumbnails" name="autoFolderThumbnails"
                                     {% if autoFolderThumbnails %}checked{% endif %}>
                                 <label class="form-check-label" for="autoFolderThumbnails">
                                     Auto-Generate Folder Thumbnails
@@ -463,8 +636,13 @@
                     </div>
 
                 </div>
+                {{ settings_save_bar('save-file-processing-btn', 'saveSettingsSection', 'file-processing') }}
+            </section>
 
-                <!-- Custom Rename Pattern Configuration -->
+            <!-- ========================================== -->
+            <!-- Naming and Rename -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="naming" data-section-title="Naming and Rename" aria-label="Naming and Rename" hidden>
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">Custom Naming Settings</h2>
                     <p class="text-muted">Your own naming convention for comic files, built from variables. Without
@@ -474,7 +652,7 @@
                         <!-- Enable Custom Rename -->
                         <div class="col-md-6">
                             <div class="form-check form-switch mb-3">
-                                <input class="form-check-input" type="checkbox" role="switch" id="enableCustomRename"
+                                <input class="form-check-input" type="checkbox" role="switch" id="enableCustomRename" data-setting="enable_custom_rename"
                                     name="enableCustomRename" {% if enableCustomRename %}checked{% endif %}>
                                 <label class="form-check-label" for="enableCustomRename">Name Files with My Own
                                     Pattern</label>
@@ -489,7 +667,7 @@
                         <!-- Enable Auto Rename Enable -->
                         <div class="col-md-6">
                             <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="enableAutoRename"
+                                <input class="form-check-input" type="checkbox" role="switch" id="enableAutoRename" data-setting="enable_auto_rename"
                                     name="enableAutoRename" {% if enableAutoRename %}checked{% endif %}>
                                 <label class="form-check-label" for="enableAutoRename">Rename a Comic When I Tag It</label>
                                 <small class="form-text text-muted">
@@ -504,7 +682,7 @@
                     <div class="row">
                         <div class="col-md-8">
                             <label for="customRenamePattern" class="form-label">Custom Rename Pattern</label>
-                            <input type="text" name="customRenamePattern" id="customRenamePattern"
+                            <input type="text" name="customRenamePattern" id="customRenamePattern" data-setting="custom_rename_pattern"
                                 value="{{ customRenamePattern }}" class="form-control"
                                 placeholder="e.g., {series_name} {issue_number} ({volume_year})">
                             <small class="form-text text-muted">
@@ -550,7 +728,7 @@
                     <div class="row mt-3">
                         <div class="col-md-8">
                             <label for="issuePadWidth" class="form-label">Issue Number Leading Zeros</label>
-                            <select class="form-select" name="issuePadWidth" id="issuePadWidth">
+                            <select class="form-select" name="issuePadWidth" id="issuePadWidth" data-setting="issue_pad_width">
                                 <option value="none" {% if issuePadWidth == 'none' %}selected{% endif %}>None — 44</option>
                                 <option value="3" {% if issuePadWidth == '3' %}selected{% endif %}>3 digits — 044 (default)</option>
                                 <option value="4" {% if issuePadWidth == '4' %}selected{% endif %}>4 digits — 0044</option>
@@ -574,7 +752,7 @@
                     <div class="row mt-3">
                         <div class="col-md-8">
                             <label for="customMovePattern" class="form-label">Custom Folder Pattern</label>
-                            <input type="text" name="customMovePattern" id="customMovePattern"
+                            <input type="text" name="customMovePattern" id="customMovePattern" data-setting="custom_move_pattern"
                                 value="{{ customMovePattern }}" class="form-control"
                                 placeholder="e.g., {publisher}/{series_name}/v{start_year}">
                             <small class="form-text text-muted">
@@ -617,7 +795,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch mb-2">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="smartRenamePreviewEnabled" name="smartRenamePreviewEnabled"
+                                    id="smartRenamePreviewEnabled" data-setting="smart_rename_preview_enabled" name="smartRenamePreviewEnabled"
                                     {% if smartRenamePreviewEnabled %}checked{% endif %}>
                                 <label class="form-check-label" for="smartRenamePreviewEnabled">
                                     Preview Before Renaming
@@ -631,7 +809,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch mb-2">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="smartRenameRecursive" name="smartRenameRecursive"
+                                    id="smartRenameRecursive" data-setting="smart_rename_recursive" name="smartRenameRecursive"
                                     {% if smartRenameRecursive %}checked{% endif %}>
                                 <label class="form-check-label" for="smartRenameRecursive">
                                     Recurse Into Subfolders
@@ -647,7 +825,7 @@
                         <div class="col-md-12">
                             <label for="smartRenameExcludeTerms" class="form-label">Skip Files Containing
                                 (comma-separated)</label>
-                            <input type="text" id="smartRenameExcludeTerms" name="smartRenameExcludeTerms"
+                            <input type="text" id="smartRenameExcludeTerms" data-setting="smart_rename_exclude_terms" name="smartRenameExcludeTerms"
                                 class="form-control" value="{{ smartRenameExcludeTerms }}"
                                 placeholder="Annual,Special">
                             <small class="form-text text-muted">
@@ -672,7 +850,7 @@
                         <div class="col-md-6">
                             <div class="form-check form-switch mb-2">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="renameCleanSpacesEnabled" name="renameCleanSpacesEnabled"
+                                    id="renameCleanSpacesEnabled" data-setting="rename_clean_spaces_enabled" name="renameCleanSpacesEnabled"
                                     {% if renameCleanSpacesEnabled %}checked{% endif %}>
                                 <label class="form-check-label" for="renameCleanSpacesEnabled">Clean Spaces in
                                     Filenames</label>
@@ -680,19 +858,19 @@
                             <div class="mb-2">
                                 <div class="form-check form-check-inline">
                                     <input class="form-check-input" type="radio" name="renameCleanSpacesMode"
-                                        id="renameCleanSpacesModeRemove" value="remove"
+                                        id="renameCleanSpacesModeRemove" data-setting="rename_clean_spaces_mode" value="remove"
                                         {% if renameCleanSpacesMode == 'remove' %}checked{% endif %}>
                                     <label class="form-check-label" for="renameCleanSpacesModeRemove">Remove</label>
                                 </div>
                                 <div class="form-check form-check-inline">
                                     <input class="form-check-input" type="radio" name="renameCleanSpacesMode"
-                                        id="renameCleanSpacesModeReplace" value="replace"
+                                        id="renameCleanSpacesModeReplace" data-setting="rename_clean_spaces_mode" value="replace"
                                         {% if renameCleanSpacesMode != 'remove' %}checked{% endif %}>
                                     <label class="form-check-label" for="renameCleanSpacesModeReplace">Replace</label>
                                 </div>
                             </div>
                             <label for="renameCleanSpacesReplacement" class="form-label">Replace With</label>
-                            <input type="text" id="renameCleanSpacesReplacement"
+                            <input type="text" id="renameCleanSpacesReplacement" data-setting="rename_clean_spaces_replacement"
                                 name="renameCleanSpacesReplacement" maxlength="8" class="form-control"
                                 value="{{ renameCleanSpacesReplacement }}" placeholder="_">
                             <small class="form-text text-muted">
@@ -764,100 +942,157 @@
                     </div>
 
                 </div>
+                {{ settings_save_bar('save-naming-btn', 'saveSettingsSection', 'naming') }}
+            </section>
 
-                <!-- Automatic Metadata Configuration -->
+            <!-- ========================================== -->
+            <!-- Trash Can -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="trash" data-section-title="Trash Can" aria-label="Trash Can" hidden>
                 <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Automatic Metadata</h2>
-                    <p class="text-muted">When a comic is moved into a folder that has a
-                        <code>cvinfo</code> file, CLU looks the issue up and writes
-                        <code>ComicInfo.xml</code> for it. Files that already carry metadata are
-                        never touched.</p>
-
-                    <div class="row mb-4">
-                        <div class="col-md-6">
+                    <h2 class="h4"><i class="bi bi-trash3 me-2" aria-hidden="true"></i>Trash Can</h2>
+                    <p class="text-muted">Deleted files go here first, so a mistake can be undone.</p>
+                    <div class="row mb-3">
+                        <div class="col-12">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="autoMetadataOnMove" name="autoMetadataOnMove"
-                                    {% if autoMetadataOnMove %}checked{% endif %}>
-                                <label class="form-check-label" for="autoMetadataOnMove">
-                                    Tag files automatically on move</label>
-                                <small class="form-text text-muted">
-                                    <br />Turn this off to keep moves purely as moves. Metadata can
-                                    still be fetched on demand from the Files page or a bulk
-                                    Fetch Metadata job.
+                                    id="trashEnabled" data-setting="trash_enabled" name="trashEnabled" {% if trashEnabled %}checked{% endif %}>
+                                <label class="form-check-label" for="trashEnabled">Enable Trash Can</label>
+                                <small class="form-text text-muted ms-2">
+                                    Move deleted files to trash instead of permanently deleting them.
                                 </small>
                             </div>
                         </div>
                     </div>
-
-                    <h3 class="h5">Metadata Match Validation</h3>
-                    <p class="text-muted">Cross-check the date of a matched issue against the year in the
-                        filename, so a wrong series match is caught instead of being written into the file.
-                        Applies to automatic lookups only &mdash; a series you pick yourself is never
-                        second-guessed.</p>
-
-                    <div class="row mb-4">
-                        <div class="col-md-4">
-                            <label for="dateCheckMode" class="form-label">Date check</label>
-                            <select class="form-select" id="dateCheckMode" name="dateCheckMode">
-                                <option value="off" {% if dateCheckMode == 'off' %}selected{% endif %}>Off</option>
-                                <option value="log" {% if dateCheckMode == 'log' %}selected{% endif %}>Log only</option>
-                                <option value="enforce" {% if dateCheckMode == 'enforce' %}selected{% endif %}>Enforce</option>
-                            </select>
-                            <small class="form-text text-muted">
-                                <br /><strong>Log only</strong> reports conflicts without changing what is written &mdash;
-                                run this first to see what the check would do to your library.
-                                <strong>Enforce</strong> sends a conflicting match for review instead of tagging the file.
-                            </small>
-                        </div>
-
-                        <div class="col-md-4">
-                            <label for="dateCheckToleranceYears" class="form-label">Tolerance (years)</label>
-                            <input type="number" class="form-control" id="dateCheckToleranceYears"
-                                name="dateCheckToleranceYears" min="0" max="50"
-                                value="{{ dateCheckToleranceYears }}">
-                            <small class="form-text text-muted">
-                                <br />How far the dates may disagree before the match is treated as wrong. Cover
-                                dates, on-sale dates and reprints routinely differ by a year or two.
-                            </small>
-                        </div>
-                    </div>
-                </div>
-
-                {{ settings_save_bar('saveFileProcessingBtn', 'saveFileProcessingSettings') }}
-
-            </div>
-
-            <!-- ========================================== -->
-            <!-- TAB 2: Download and API -->
-            <!-- ========================================== -->
-            <div class="tab-pane fade" id="download-api" role="tabpanel" aria-labelledby="download-api-tab">
-
-                <!-- Download API Settings -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">API Download Configuration</h2>
-                    <p class="text-muted">These options, along with the Chrome extension, will let you `right-click`
-                        links and send them to CLU to be downloaded to your <code>/watch</code> folder.</p>
-
                     <div class="row">
-                        <div class="col-md-12">
-                            <label for="customHeaders" class="form-label">Custom Headers (JSON)</label>
-                            <textarea class="form-control" id="customHeaders" name="customHeaders" rows="4"
-                                placeholder="JSON Custom Headers">{{ customHeaders }}</textarea>
+                        <div class="col-md-6">
+                            <label for="trashDir" class="form-label">Trash Folder Path</label>
+                            <input type="text" name="trashDir" id="trashDir" data-setting="trash_dir"
+                                value="{{ trashDir }}" class="form-control" placeholder="/cache/trash">
                             <small class="form-text text-muted">
-                                Headers CLU adds to its own download requests for links the browser extension
-                                sends it, such as the authentication a download host or tunnel asks for. They are
-                                sent to known download hosts only. Signing in to CLU through a reverse proxy is a
-                                separate setting: Single Sign-On, under System and Performance.
+                                Leave empty to use default (<code>/cache/trash</code>).
                             </small>
                         </div>
+                        <div class="col-md-6">
+                            <label for="trashMaxSizeMb" class="form-label">Max Trash Size (MB)</label>
+                            <input type="number" name="trashMaxSizeMb" id="trashMaxSizeMb" data-setting="trash_max_size_mb"
+                                value="{{ trashMaxSizeMb }}" class="form-control" min="100" max="100000"
+                                oninput="updateTrashSizeHint()">
+                            <small class="form-text text-muted">
+                                Oldest items are automatically evicted when this limit is reached.
+                                <span id="trashSizeHint"></span>
+                            </small>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-trash-btn', 'saveSettingsSection', 'trash') }}
+            </section>
 
+            <!-- ========================================== -->
+            <!-- Clients and Indexers -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="download-clients" data-section-title="Clients and Indexers" aria-label="Clients and Indexers" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Download Clients</h2>
+                    <p class="text-muted">Configure a Usenet download client (SABnzbd or NZBGet). Credentials are
+                        stored encrypted. Mark one client as active — completed downloads are handed to your library.</p>
 
+                    <div id="downloadClientsList" class="mb-3">
+                        <div class="text-center py-3">
+                            <div class="spinner-border spinner-border-sm" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+                            <span class="ms-2">Loading download clients...</span>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Download Provider Priority -->
+                <div class="clu-settings-panel mb-4">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h2 class="h4 mb-0">Indexers</h2>
+                        <button type="button" class="btn btn-primary btn-sm" onclick="openIndexerModal()">
+                            <i class="bi bi-plus-lg me-1"></i>Add Indexer
+                        </button>
+                    </div>
+                    <p class="text-muted">Add one or more Newznab-compatible indexers. Drag priority with the arrows —
+                        higher indexers are searched first. API keys are stored encrypted.</p>
 
+                    <div id="indexersList" class="mb-3">
+                        <div class="text-center py-3">
+                            <div class="spinner-border spinner-border-sm" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+                            <span class="ms-2">Loading indexers...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Source Priority</h2>
+                    <p class="text-muted">Which download sources the auto-download engine uses, and the
+                        order it tries them in. A source that is off is never tried automatically, but can
+                        still be searched by hand.</p>
+
+                    <div id="sourcePriorityList" class="mb-3">
+                        <div class="text-center py-3">
+                            <div class="spinner-border spinner-border-sm" role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+                            <span class="ms-2">Loading source priority...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Indexer Add/Edit Modal -->
+                <div class="modal fade" id="indexerModal" tabindex="-1" aria-hidden="true">
+                    <div class="modal-dialog">
+                        <div class="modal-content">
+                            <div class="modal-header">
+                                <h5 class="modal-title" id="indexerModalTitle">Add Indexer</h5>
+                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                            </div>
+                            <div class="modal-body">
+                                <input type="hidden" id="indexerId">
+                                <div class="mb-2">
+                                    <label for="indexerName" class="form-label small">Name</label>
+                                    <input type="text" class="form-control form-control-sm" id="indexerName"
+                                        placeholder="e.g. NZBgeek">
+                                </div>
+                                <div class="mb-2">
+                                    <label for="indexerUrl" class="form-label small">URL</label>
+                                    <input type="text" class="form-control form-control-sm" id="indexerUrl"
+                                        placeholder="https://api.nzbgeek.info">
+                                </div>
+                                <div class="mb-2">
+                                    <label for="indexerApiKey" class="form-label small">API Key</label>
+                                    <input type="password" class="form-control form-control-sm" id="indexerApiKey"
+                                        placeholder="Enter API key" autocomplete="off">
+                                </div>
+                                <div class="mb-2">
+                                    <label for="indexerCategories" class="form-label small">Categories (optional)</label>
+                                    <input type="text" class="form-control form-control-sm" id="indexerCategories"
+                                        placeholder="e.g. 7000,7030">
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="indexerEnabled" checked>
+                                    <label class="form-check-label small" for="indexerEnabled">Enabled</label>
+                                </div>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                                <button type="button" class="btn btn-primary btn-sm" onclick="saveIndexer()">
+                                    <i class="bi bi-floppy me-1"></i>Save
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Direct Downloads -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="direct-downloads" data-section-title="Direct Downloads" aria-label="Direct Downloads" hidden>
                 <div class="clu-settings-panel mb-4">
                     <div class="row">
                         <div class="col-md-6">
@@ -871,7 +1106,7 @@
                         <div class="col-md-6">
                             <label for="pixeldrainApiKey" class="form-label">PixelDrain API Key</label>
                             <div class="input-group">
-                                <input type="password" name="pixeldrainApiKey" id="pixeldrainApiKey"
+                                <input type="password" name="pixeldrainApiKey" id="pixeldrainApiKey" data-setting="pixeldrain_api_key"
                                     value="{{ pixeldrainApiKey }}" class="form-control password-field"
                                     placeholder="Enter your PixelDrain API key" autocomplete="off">
                                 <button aria-label="Show password" title="Show password" class="btn btn-outline-secondary toggle-password" type="button"
@@ -894,65 +1129,35 @@
 
                 </div>
 
-                <!-- Search Variants Settings -->
                 <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Search Variant Settings</h2>
-                    <p class="text-muted">Configure how GetComics handles different publication types and format variants during search matching.</p>
+                    <h2 class="h4">API Download Configuration</h2>
+                    <p class="text-muted">These options, along with the Chrome extension, will let you `right-click`
+                        links and send them to CLU to be downloaded to your <code>/watch</code> folder.</p>
 
-                    <div class="row mt-3">
-                        <div class="col-md-6">
-                            <label for="publicationTypes" class="form-label">Publication Types</label>
-                            <input type="text" name="publicationTypes" id="publicationTypes"
-                                value="{{ publicationTypes }}" class="form-control"
-                                placeholder="annual,quarterly">
-                            <small class="form-text text-muted">
-                                Publication types that create <strong>different series</strong> (e.g., "Batman Annual" is different from "Batman"). Comma-separated list.
-                            </small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="variantTypes" class="form-label">Variant Types</label>
-                            <input type="text" name="variantTypes" id="variantTypes"
-                                value="{{ variantTypes }}" class="form-control"
-                                placeholder="annual,tpB,omnibus,hardcover,...">
-                            <small class="form-text text-muted">
-                                Format variants that can be optionally <strong>accepted</strong> when searching (e.g., TPB, Omnibus, Hardcover editions). Comma-separated list.
-                            </small>
-                        </div>
-                    </div>
-                    <div class="row mt-3">
+                    <div class="row">
                         <div class="col-md-12">
-                            <label for="oneshotFolders" class="form-label">One-Shot Folders</label>
-                            <input type="text" name="oneshotFolders" id="oneshotFolders"
-                                value="{{ oneshotFolders }}" class="form-control"
-                                placeholder="oneshots,one-shots,specials">
+                            <label for="customHeaders" class="form-label">Custom Headers (JSON)</label>
+                            <textarea class="form-control" id="customHeaders" data-setting="custom_headers" name="customHeaders" rows="4"
+                                placeholder="JSON Custom Headers">{{ customHeaders }}</textarea>
                             <small class="form-text text-muted">
-                                Folder names whose files are <strong>unrelated single issues</strong> (e.g., one-shots). In bulk metadata, each file in these folders is matched <strong>individually</strong> from its own filename and <strong>no cvinfo/series.json</strong> is written. Comma-separated, matched by folder name.
+                                Headers CLU adds to its own download requests for links the browser extension
+                                sends it, such as the authentication a download host or tunnel asks for. They are
+                                sent to known download hosts only. Signing in to CLU through a reverse proxy is a
+                                separate setting: Single Sign-On, under System.
                             </small>
                         </div>
+
+
                     </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Cloudflare and Private Hosts</h2>
                     <div class="row mt-3">
                         <div class="col-md-12">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="downloadPacks" name="downloadPacks"
-                                    {% if downloadPacks %}checked{% endif %}>
-                                <label class="form-check-label" for="downloadPacks">Download Packs</label>
-                                <small class="form-text text-muted">
-                                    <br />A pack is a download holding <strong>more than one issue</strong>, such as
-                                    "Batman #1 &ndash; 50" or the "#1 &ndash; 15" part of a post split into several
-                                    downloads. When on, the scheduled download and "Check for Missing Issues" take a
-                                    pack that contains a missing issue if no single-issue download is found. When
-                                    off, that issue stays missing. Downloads you pick from a search window and
-                                    Weekly Packs are not affected.
-                                </small>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="row mt-3">
-                        <div class="col-md-12">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="flaresolverrEnabled" name="flaresolverrEnabled"
+                                    id="flaresolverrEnabled" data-setting="flaresolverr_enabled" name="flaresolverrEnabled"
                                     {% if flaresolverrEnabled %}checked{% endif %}>
                                 <label class="form-check-label" for="flaresolverrEnabled">Pass Cloudflare challenges (FlareSolverr)</label>
                                 <small class="form-text text-muted">
@@ -976,7 +1181,7 @@
                         <div class="col-md-12">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" role="switch"
-                                    id="downloadAllowPrivateHosts" name="downloadAllowPrivateHosts"
+                                    id="downloadAllowPrivateHosts" data-setting="download_allow_private_hosts" name="downloadAllowPrivateHosts"
                                     {% if downloadAllowPrivateHosts %}checked{% endif %}>
                                 <label class="form-check-label" for="downloadAllowPrivateHosts">Allow downloads from private network addresses</label>
                                 <small class="form-text text-muted">
@@ -988,7 +1193,6 @@
                     </div>
                 </div>
 
-                <!-- GetComics Wanted Issues Simulation -->
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4">GetComics Wanted Issues Simulation</h2>
                     <p class="text-muted">Simulate the full wanted-issues search across all tracked series. Shows exactly what would be searched, found, scored, and downloaded — without making any actual downloads.</p>
@@ -1080,8 +1284,74 @@
                         </div>
                     </div>
                 </div>
+                {{ settings_save_bar('save-direct-downloads-btn', 'saveSettingsSection', 'direct-downloads') }}
+            </section>
 
-                <!-- Metadata API Settings -->
+            <!-- ========================================== -->
+            <!-- Search Variants -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="search-variants" data-section-title="Search Variants" aria-label="Search Variants" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Search Variant Settings</h2>
+                    <p class="text-muted">Configure how GetComics handles different publication types and format variants during search matching.</p>
+
+                    <div class="row mt-3">
+                        <div class="col-md-6">
+                            <label for="publicationTypes" class="form-label">Publication Types</label>
+                            <input type="text" name="publicationTypes" id="publicationTypes" data-setting="publication_types"
+                                value="{{ publicationTypes }}" class="form-control"
+                                placeholder="annual,quarterly">
+                            <small class="form-text text-muted">
+                                Publication types that create <strong>different series</strong> (e.g., "Batman Annual" is different from "Batman"). Comma-separated list.
+                            </small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="variantTypes" class="form-label">Variant Types</label>
+                            <input type="text" name="variantTypes" id="variantTypes" data-setting="variant_types"
+                                value="{{ variantTypes }}" class="form-control"
+                                placeholder="annual,tpB,omnibus,hardcover,...">
+                            <small class="form-text text-muted">
+                                Format variants that can be optionally <strong>accepted</strong> when searching (e.g., TPB, Omnibus, Hardcover editions). Comma-separated list.
+                            </small>
+                        </div>
+                    </div>
+                    <div class="row mt-3">
+                        <div class="col-md-12">
+                            <label for="oneshotFolders" class="form-label">One-Shot Folders</label>
+                            <input type="text" name="oneshotFolders" id="oneshotFolders" data-setting="oneshot_folders"
+                                value="{{ oneshotFolders }}" class="form-control"
+                                placeholder="oneshots,one-shots,specials">
+                            <small class="form-text text-muted">
+                                Folder names whose files are <strong>unrelated single issues</strong> (e.g., one-shots). In bulk metadata, each file in these folders is matched <strong>individually</strong> from its own filename and <strong>no cvinfo/series.json</strong> is written. Comma-separated, matched by folder name.
+                            </small>
+                        </div>
+                    </div>
+                    <div class="row mt-3">
+                        <div class="col-md-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="downloadPacks" data-setting="download_packs" name="downloadPacks"
+                                    {% if downloadPacks %}checked{% endif %}>
+                                <label class="form-check-label" for="downloadPacks">Download Packs</label>
+                                <small class="form-text text-muted">
+                                    <br />A pack is a download holding <strong>more than one issue</strong>, such as
+                                    "Batman #1 &ndash; 50" or the "#1 &ndash; 15" part of a post split into several
+                                    downloads. When on, the scheduled download and "Check for Missing Issues" take a
+                                    pack that contains a missing issue if no single-issue download is found. When
+                                    off, that issue stays missing. Downloads you pick from a search window and
+                                    Weekly Packs are not affected.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-search-variants-btn', 'saveSettingsSection', 'search-variants') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- API and OPDS -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="api-opds" data-section-title="API and OPDS" aria-label="API and OPDS" hidden>
                 <div class="clu-settings-panel mb-4">
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <div>
@@ -1157,7 +1427,33 @@
                     </div>
                 </div>
 
-                <!-- Komga Reading Sync -->
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">OPDS Reader Apps</h2>
+                    <p class="text-muted">How CLU treats reading done in an OPDS reader app.</p>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="opdsMarkRead" data-setting="opds_mark_read" name="opdsMarkRead"
+                                    {% if opdsMarkRead %}checked{% endif %}>
+                                <label class="form-check-label" for="opdsMarkRead">Mark issues read when finished in an OPDS reader app</label>
+                                <small class="form-text text-muted">
+                                    <br />Inferred from the pages the app streams, so it can mark an issue a few
+                                    pages early. An app that only saves an issue for offline reading does not
+                                    mark it.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-api-opds-btn', 'saveSettingsSection', 'api-opds') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Komga and Kavita -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="reading-sync" data-section-title="Komga and Kavita" aria-label="Komga and Kavita" hidden>
                 <div class="clu-settings-panel mb-4">
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <div>
@@ -1268,7 +1564,6 @@
                     </div>
                 </div>
 
-                <!-- Kavita Reading Sync -->
                 <div class="clu-settings-panel mb-4">
                     <div class="mb-3">
                         <h2 class="h4"><i class="bi bi-book-half me-2"></i>Kavita Reading Sync</h2>
@@ -1345,675 +1640,13 @@
                         </button>
                     </div>
                 </div>
-
-                {{ settings_save_bar('saveDownloadApiBtn', 'saveDownloadApiSettings') }}
-
-            </div>
+                {{ settings_save_bar('saveReadingSyncBtn', 'saveReadingSyncSettings') }}
+            </section>
 
             <!-- ========================================== -->
-            <!-- TAB 3: Metadata Providers -->
+            <!-- Notifications -->
             <!-- ========================================== -->
-            <div class="tab-pane fade" id="metadata-providers" role="tabpanel" aria-labelledby="metadata-providers-tab">
-
-                <!-- Provider Credentials -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Provider Credentials</h2>
-                    <p class="text-muted">Configure API credentials for metadata providers. Credentials are stored
-                        encrypted.</p>
-
-                    <div id="providersCredentialsList" class="mb-3">
-                        <div class="text-center py-3">
-                            <div class="spinner-border spinner-border-sm" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <span class="ms-2">Loading providers...</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Library Provider Configuration -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Library Provider Settings</h2>
-                    <p class="text-muted">Configure which metadata providers to use for each library and their priority
-                        order.</p>
-
-                    <div id="libraryProvidersList" class="mb-3">
-                        <div class="text-center py-3">
-                            <div class="spinner-border spinner-border-sm" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <span class="ms-2">Loading library settings...</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- series.json provider -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">series.json Provider</h2>
-                    <p class="text-muted">Which provider fills <code>series.json</code> (the title, status and summary
-                        Komga reads). <strong>Auto</strong> follows each library's provider order above. If the chosen
-                        provider has no description, the next one supplies it.</p>
-                    <div class="d-flex flex-wrap gap-2 align-items-center">
-                        <select id="seriesJsonProviderPref" class="form-select" style="max-width: 360px;" aria-label="series.json provider">
-                            <option value="auto">Auto (library provider order)</option>
-                            <option value="metron">Metron first</option>
-                            <option value="comicvine">ComicVine first</option>
-                        </select>
-                        <button type="button" class="btn btn-primary btn-sm" id="saveSeriesJsonProviderBtn" onclick="saveSeriesJsonProvider()">
-                            <i class="bi bi-floppy me-1" aria-hidden="true"></i>Save
-                        </button>
-                    </div>
-                </div>
-
-            </div>
-
-            <!-- ========================================== -->
-            <!-- TAB: Download Clients (Usenet) -->
-            <!-- ========================================== -->
-            <div class="tab-pane fade" id="download-clients" role="tabpanel" aria-labelledby="download-clients-tab">
-
-                <!-- Download Clients -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Download Clients</h2>
-                    <p class="text-muted">Configure a Usenet download client (SABnzbd or NZBGet). Credentials are
-                        stored encrypted. Mark one client as active — completed downloads are handed to your library.</p>
-
-                    <div id="downloadClientsList" class="mb-3">
-                        <div class="text-center py-3">
-                            <div class="spinner-border spinner-border-sm" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <span class="ms-2">Loading download clients...</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Indexers -->
-                <div class="clu-settings-panel mb-4">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <h2 class="h4 mb-0">Indexers</h2>
-                        <button type="button" class="btn btn-primary btn-sm" onclick="openIndexerModal()">
-                            <i class="bi bi-plus-lg me-1"></i>Add Indexer
-                        </button>
-                    </div>
-                    <p class="text-muted">Add one or more Newznab-compatible indexers. Drag priority with the arrows —
-                        higher indexers are searched first. API keys are stored encrypted.</p>
-
-                    <div id="indexersList" class="mb-3">
-                        <div class="text-center py-3">
-                            <div class="spinner-border spinner-border-sm" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <span class="ms-2">Loading indexers...</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Source Priority -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Source Priority</h2>
-                    <p class="text-muted">Which download sources the auto-download engine uses, and the
-                        order it tries them in. A source that is off is never tried automatically, but can
-                        still be searched by hand.</p>
-
-                    <div id="sourcePriorityList" class="mb-3">
-                        <div class="text-center py-3">
-                            <div class="spinner-border spinner-border-sm" role="status">
-                                <span class="visually-hidden">Loading...</span>
-                            </div>
-                            <span class="ms-2">Loading source priority...</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Indexer Add/Edit Modal -->
-                <div class="modal fade" id="indexerModal" tabindex="-1" aria-hidden="true">
-                    <div class="modal-dialog">
-                        <div class="modal-content">
-                            <div class="modal-header">
-                                <h5 class="modal-title" id="indexerModalTitle">Add Indexer</h5>
-                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                            </div>
-                            <div class="modal-body">
-                                <input type="hidden" id="indexerId">
-                                <div class="mb-2">
-                                    <label for="indexerName" class="form-label small">Name</label>
-                                    <input type="text" class="form-control form-control-sm" id="indexerName"
-                                        placeholder="e.g. NZBgeek">
-                                </div>
-                                <div class="mb-2">
-                                    <label for="indexerUrl" class="form-label small">URL</label>
-                                    <input type="text" class="form-control form-control-sm" id="indexerUrl"
-                                        placeholder="https://api.nzbgeek.info">
-                                </div>
-                                <div class="mb-2">
-                                    <label for="indexerApiKey" class="form-label small">API Key</label>
-                                    <input type="password" class="form-control form-control-sm" id="indexerApiKey"
-                                        placeholder="Enter API key" autocomplete="off">
-                                </div>
-                                <div class="mb-2">
-                                    <label for="indexerCategories" class="form-label small">Categories (optional)</label>
-                                    <input type="text" class="form-control form-control-sm" id="indexerCategories"
-                                        placeholder="e.g. 7000,7030">
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="indexerEnabled" checked>
-                                    <label class="form-check-label small" for="indexerEnabled">Enabled</label>
-                                </div>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
-                                <button type="button" class="btn btn-primary btn-sm" onclick="saveIndexer()">
-                                    <i class="bi bi-floppy me-1"></i>Save
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-            </div>
-
-            <!-- ========================================== -->
-            <!-- TAB 4: System and Performance -->
-            <!-- ========================================== -->
-            <div class="tab-pane fade" id="system-perf" role="tabpanel" aria-labelledby="system-perf-tab">
-
-                <!-- Performance & Timeout Settings -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Performance & Timeout Settings</h2>
-                    <p class="text-muted">Configure timeout settings for large file operations and performance
-                        optimizations.</p>
-
-                    <div class="row">
-                        <div class="col-md-6">
-                            <label for="operationTimeout" class="form-label">Operation Timeout (seconds)</label>
-                            <input type="number" name="operationTimeout" id="operationTimeout"
-                                value="{{ operationTimeout }}" class="form-control" min="300" max="7200">
-                            <small class="form-text text-muted">
-                                Timeout for large file operations (convert, rebuild). Default: 3600 seconds (1 hour).
-                                Minimum: 300 seconds (5 minutes).
-                            </small>
-                        </div>
-
-                        <div class="col-md-6">
-                            <label for="largeFileThreshold" class="form-label">Large File Threshold (MB)</label>
-                            <input type="number" name="largeFileThreshold" id="largeFileThreshold"
-                                value="{{ largeFileThreshold }}" class="form-control" min="100" max="2000">
-                            <small class="form-text text-muted">
-                                Files larger than this size (in MB) will get enhanced progress reporting. Default: 500
-                                MB.
-                            </small>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Timezone Settings -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Timezone Settings</h2>
-                    <p class="text-muted">Set your local timezone for accurate reading history tracking.</p>
-                    <div class="row">
-                        <div class="col-md-6">
-                            <label for="timezone" class="form-label">Timezone</label>
-                            <select name="timezone" id="timezone" class="form-select">
-                                <option value="UTC" {% if timezone=='UTC' %}selected{% endif %}>UTC</option>
-                                <option value="-12" {% if timezone=='-12' %}selected{% endif %}>UTC-12 (Baker Island)
-                                </option>
-                                <option value="-11" {% if timezone=='-11' %}selected{% endif %}>UTC-11 (Samoa)</option>
-                                <option value="-10" {% if timezone=='-10' %}selected{% endif %}>UTC-10 (Hawaii)</option>
-                                <option value="-9" {% if timezone=='-9' %}selected{% endif %}>UTC-9 (Alaska)</option>
-                                <option value="-8" {% if timezone=='-8' %}selected{% endif %}>UTC-8 (Pacific)</option>
-                                <option value="-7" {% if timezone=='-7' %}selected{% endif %}>UTC-7 (Mountain)</option>
-                                <option value="-6" {% if timezone=='-6' %}selected{% endif %}>UTC-6 (Central)</option>
-                                <option value="-5" {% if timezone=='-5' %}selected{% endif %}>UTC-5 (Eastern)</option>
-                                <option value="-4" {% if timezone=='-4' %}selected{% endif %}>UTC-4 (Atlantic)</option>
-                                <option value="-3" {% if timezone=='-3' %}selected{% endif %}>UTC-3 (Brazil)</option>
-                                <option value="0" {% if timezone=='0' %}selected{% endif %}>UTC+0 (London)</option>
-                                <option value="1" {% if timezone=='1' %}selected{% endif %}>UTC+1 (Paris)</option>
-                                <option value="2" {% if timezone=='2' %}selected{% endif %}>UTC+2 (Cairo)</option>
-                                <option value="5.5" {% if timezone=='5.5' %}selected{% endif %}>UTC+5:30 (India)
-                                </option>
-                                <option value="8" {% if timezone=='8' %}selected{% endif %}>UTC+8 (Singapore)</option>
-                                <option value="9" {% if timezone=='9' %}selected{% endif %}>UTC+9 (Tokyo)</option>
-                                <option value="10" {% if timezone=='10' %}selected{% endif %}>UTC+10 (Sydney)</option>
-                                <option value="12" {% if timezone=='12' %}selected{% endif %}>UTC+12 (Auckland)</option>
-                            </select>
-                            <small class="form-text text-muted">
-                                Affects how reading history dates are displayed on the Insights page.
-                            </small>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Cache Management -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Cache Management</h2>
-                    <p class="text-muted">Clear cached data to refresh statistics and file listings.</p>
-                    <div class="row">
-                        <div class="col-md-6">
-                            <button type="button" id="clearCacheBtn" class="btn btn-outline-secondary">
-                                <i class="bi bi-trash"></i> Clear All Caches
-                            </button>
-                            <small class="form-text text-muted d-block mt-2">
-                                Clears directory cache and statistics cache (Insights charts). Use this if data appears
-                                stale.
-                            </small>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Missing Issue Configuration -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Missing Issue Configuration</h2>
-                    <p class="text-muted">Update these settings to ignore terms or files when the app is performing a
-                        <strong>Missing Issue</strong> scan.
-                    </p>
-
-                    <div class="row">
-                        <div class="col-md-6">
-                            <label for="ignored_terms" class="form-label">Ignored Terms</label>
-                            <input type="text" name="ignored_terms" id="ignored_terms" value="{{ ignored_terms }}"
-                                class="form-control">
-                            <small class="form-text text-muted">
-                                Enter words or terms to ignore while performing a Missing Issue search. Terms must be
-                                comma-separated.
-                            </small>
-                        </div>
-
-                        <div class="col-md-6">
-                            <label for="ignored_files" class="form-label">Ignored Files</label>
-                            <input type="text" name="ignored_files" id="ignored_files" value="{{ ignored_files }}"
-                                class="form-control">
-                            <small class="form-text text-muted">
-                                Enter comma-separated file names to ignore when checking for missing issues (e.g.,
-                                cover.jpg, cvinfo).
-                            </small>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- OPDS Configuration -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">OPDS Reader Apps</h2>
-                    <p class="text-muted">How CLU treats reading done in an OPDS reader app.</p>
-
-                    <div class="row">
-                        <div class="col-md-6">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="opdsMarkRead" name="opdsMarkRead"
-                                    {% if opdsMarkRead %}checked{% endif %}>
-                                <label class="form-check-label" for="opdsMarkRead">Mark issues read when finished in an OPDS reader app</label>
-                                <small class="form-text text-muted">
-                                    <br />Inferred from the pages the app streams, so it can mark an issue a few
-                                    pages early. An app that only saves an issue for offline reading does not
-                                    mark it.
-                                </small>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Single sign-on (core/sso.py). Loaded and saved on its own,
-                     through /api/admin/sso, not with the tab's Save button: the
-                     save is refused unless the settings recognise this browser. -->
-                <div class="clu-settings-panel mb-4" id="ssoPanel">
-                    <h2 class="h4">Single Sign-On (reverse proxy)</h2>
-                    <p class="text-muted">Sign users in from the identity headers of an auth proxy in front of CLU
-                        (Authentik, Authelia, oauth2-proxy, Tailscale serve). The headers are honoured only on
-                        requests that reach CLU from the proxy addresses listed here. Any other request gets the
-                        normal login, and is never treated as the Store Owner.</p>
-
-                    <div class="alert alert-warning d-none" id="ssoEnvNotice" role="alert">
-                        <code>CLU_SSO_DISABLED</code> is set, so single sign-on is off whatever is saved here.
-                    </div>
-
-                    <div class="row g-3">
-                        <div class="col-md-12">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="ssoEnabled">
-                                <label class="form-check-label" for="ssoEnabled">Sign users in from the proxy's headers</label>
-                            </div>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoTrustedProxies" class="form-label">Trusted proxy addresses</label>
-                            <input type="text" class="form-control" id="ssoTrustedProxies"
-                                placeholder="172.18.0.5, 10.0.0.0/29" autocomplete="off">
-                            <small class="form-text text-muted">Comma-separated IP addresses or CIDR ranges. List the
-                                proxy itself, not a whole Docker network: every address listed can sign in as anyone.</small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoLogoutUrl" class="form-label">Sign-out URL (optional)</label>
-                            <input type="text" class="form-control" id="ssoLogoutUrl"
-                                placeholder="https://auth.example.com/if/flow/default-invalidation-flow/" autocomplete="off">
-                            <small class="form-text text-muted">Where the Logout menu entry sends a user the proxy signed in.</small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoUserHeader" class="form-label">Username header</label>
-                            <input type="text" class="form-control" id="ssoUserHeader" autocomplete="off">
-                            <small class="form-text text-muted">Authentik: <code>X-authentik-username</code>. Authelia:
-                                <code>Remote-User</code>. oauth2-proxy: <code>X-Forwarded-User</code>.</small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoGroupsHeader" class="form-label">Groups header (optional)</label>
-                            <input type="text" class="form-control" id="ssoGroupsHeader" autocomplete="off">
-                            <small class="form-text text-muted">Authentik: <code>X-authentik-groups</code>. Authelia:
-                                <code>Remote-Groups</code>. oauth2-proxy: <code>X-Forwarded-Groups</code>.</small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoGroupRoles" class="form-label">Group to role map</label>
-                            <textarea class="form-control" id="ssoGroupRoles" rows="3"
-                                placeholder="comics-admins=owner&#10;comics-staff=clerk"></textarea>
-                            <small class="form-text text-muted">One <code>group=role</code> per line (owner, clerk or
-                                reader). The highest role wins. Accounts the proxy created follow their groups at
-                                every visit; accounts you create on the Users page keep the role you gave them.</small>
-                        </div>
-                        <div class="col-md-6">
-                            <label for="ssoDefaultRole" class="form-label">Role when no group matches</label>
-                            <select class="form-select" id="ssoDefaultRole">
-                                <option value="reader">Reader</option>
-                                <option value="clerk">Clerk</option>
-                                <option value="none">No access</option>
-                            </select>
-                            <div class="form-check form-switch mt-3">
-                                <input class="form-check-input" type="checkbox" role="switch" id="ssoAutoCreate">
-                                <label class="form-check-label" for="ssoAutoCreate">Create an account at a user's first visit</label>
-                            </div>
-                            <small class="form-text text-muted">A new Reader or Clerk sees nothing until you grant
-                                folders on the Users page.</small>
-                        </div>
-                        <div class="col-md-12">
-                            <div class="border rounded p-3 small" id="ssoReadout" aria-live="polite">Checking this request...</div>
-                        </div>
-                        <div class="col-md-12">
-                            <button type="button" class="btn btn-primary" id="saveSsoBtn" onclick="saveSsoSettings()">
-                                Save Single Sign-On
-                            </button>
-                            <small class="form-text text-muted ms-2">Unrelated to Custom Headers on the Download and
-                                API tab, which CLU sends on its own download requests.</small>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Logging & Debugging Configuration -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Logging & Debugging</h2>
-                    <p class="text-muted">Configure application logging settings. Debug logging provides detailed
-                        diagnostic information useful for troubleshooting.</p>
-
-                    <div class="row">
-                        <div class="col-md-6">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="enableDebugLogging"
-                                    name="enableDebugLogging" {% if enableDebugLogging %}checked{% endif %}>
-                                <label class="form-check-label" for="enableDebugLogging">{% if enableDebugLogging
-                                    %}Disable{% else %}Enable{% endif %} Debug Logging</label>
-                                <small class="form-text text-muted">
-                                    <br />When enabled, detailed debug messages will appear in the <a href="{{ request.script_root }}/app-logs"
-                                        target="_blank">App Logs</a>. This can help with troubleshooting but may
-                                    increase log file size. Changes take effect after saving.
-                                </small>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- ComicInfo XML editing Configuration -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">ComicInfo.XML Update Settings</h2>
-                    <p class="text-muted">Enable/Disable features for updating or cleaning <code>ComicInfo.xml</code>
-                        files. This proecess runs on a single directory, extracts the <code>ComicInfo.xml</code> file,
-                        reads and makes updates and then recompresses the file.</p>
-
-                    <!-- Checkboxes for ComicInfo.xml options -->
-                    <div class="row">
-                        <div class="col-md-4">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch" id="xmlYear"
-                                    name="xmlYear" {% if xmlYear %}checked{% endif %}>
-                                <label class="form-check-label" for="xmlYear">{% if xmlYear %}Disable{% else %}Enable{%
-                                    endif %} Update Volume to First Issue Year</label>
-                                <small class="form-text text-muted">
-                                    <br />Reads the alpha-numeric first file in the directory and attempts to extract
-                                    the 4-digit year from the filename.
-                                </small>
-                            </div>
-                        </div>
-
-                        <div class="col-md-4">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input xml-checkbox" type="checkbox" role="switch"
-                                    id="xmlMarkdown" name="xmlMarkdown" {% if xmlMarkdown %}checked{% endif %}>
-                                <label class="form-check-label" for="xmlMarkdown">{% if xmlMarkdown %}Disable{% else
-                                    %}Enable{% endif %} Removing ALL Markdown Content from Comments</label>
-                                <small class="form-text text-muted">
-                                    <br />If enabled, when the ComicInfo.xml update function is run, the
-                                    <code>Comments</code> will have all headers, bold text and tables removed.
-                                </small>
-                            </div>
-                        </div>
-
-                        <div class="col-md-4">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input xml-checkbox" type="checkbox" role="switch" id="xmlList"
-                                    name="xmlList" {% if xmlList %}checked{% endif %}>
-                                <label class="form-check-label" for="xmlList">{% if xmlList %}Disable{% else %}Enable{%
-                                    endif %} Removing 'Covers & Creators' table from Comments</label>
-                                <small class="form-text text-muted">
-                                    <br />If enabled, when the ComicInfo.xml update function is run, 'Covers & Creators'
-                                    tables will be removed from the <code>Comments</code>.
-                                </small>
-                            </div>
-                        </div>
-
-                    </div>
-                </div>
-
-                {{ settings_save_bar('saveSystemPerfBtn', 'saveSystemPerfSettings') }}
-
-            </div>
-
-            <!-- ========================================== -->
-            <!-- TAB: Database -->
-            <!-- ========================================== -->
-            <div class="tab-pane fade" id="database" role="tabpanel" aria-labelledby="database-tab">
-
-                <!-- Database Stats -->
-                <div class="clu-settings-panel mb-4">
-                    <div class="d-flex align-items-center gap-2 mb-2">
-                        <h2 class="h4 mb-0">Current Database</h2>
-                        <span id="dbIntegrityBadge" class="badge d-none"></span>
-                    </div>
-                    <p class="text-muted">SQLite file size and row counts per table.</p>
-                    <div id="dbIntegrityAlert" class="alert alert-danger small d-none" role="alert">
-                        <i class="bi bi-exclamation-octagon me-1"></i>
-                        <span id="dbIntegrityAlertMsg"></span>
-                    </div>
-                    <div class="row g-3 small mb-3">
-                        <div class="col-12 col-md-6"><strong>Path:</strong> <code id="dbStatsPath">–</code></div>
-                        <div class="col-6 col-md-3"><strong>DB size:</strong> <span id="dbStatsSize">–</span></div>
-                        <div class="col-6 col-md-3"><strong>WAL / SHM:</strong> <span id="dbStatsWal">–</span></div>
-                        <div class="col-6 col-md-3"><strong>Tables:</strong> <span id="dbStatsTableCount">–</span></div>
-                        <div class="col-6 col-md-3"><strong>Total rows:</strong> <span id="dbStatsTotalRows">–</span></div>
-                        <div class="col-6 col-md-3"><strong>Reclaimable:</strong> <span id="dbStatsReclaimable">–</span></div>
-                        <div class="col-6 col-md-3"><strong>Journal / sync:</strong> <span id="dbStatsPragmas">–</span></div>
-                        <div class="col-12"><strong>Storage:</strong> <span id="dbStatsStorage">–</span></div>
-                        <div class="col-12"><strong>Last checked:</strong> <span id="dbStatsCheckedAt">–</span></div>
-                    </div>
-                    <div id="dbStorageAlert" class="alert small d-none" role="alert">
-                        <i class="bi bi-hdd-network me-1"></i>
-                        <span id="dbStorageAlertMsg"></span>
-                    </div>
-                    <div class="table-responsive" style="max-height: 320px;">
-                        <table class="table table-sm table-striped align-middle mb-0">
-                            <thead class="sticky-top bg-body">
-                                <tr><th>Table</th><th class="text-end">Rows</th></tr>
-                            </thead>
-                            <tbody id="dbStatsTablesBody">
-                                <tr><td colspan="2" class="text-muted text-center">Loading…</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- Health & Maintenance -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4 mb-0">Health &amp; Maintenance</h2>
-                    <p class="text-muted">
-                        Check the database for damage, reclaim unused space and flush the
-                        write-ahead log. Safe to run while the app is in use.
-                    </p>
-                    <div class="d-flex flex-wrap gap-2 mb-3">
-                        <button id="dbIntegrityQuickBtn" type="button" class="btn btn-primary btn-sm">
-                            <i class="bi bi-heart-pulse me-1"></i> Run integrity check
-                        </button>
-                        <button id="dbIntegrityFullBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                            <i class="bi bi-search me-1"></i> Full check
-                        </button>
-                        <button id="dbCheckpointBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                            <i class="bi bi-journal-arrow-down me-1"></i> Checkpoint WAL
-                        </button>
-                        <button id="dbOptimizeBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                            <i class="bi bi-speedometer2 me-1"></i> Optimize
-                        </button>
-                        <button id="dbCompactBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                            <i class="bi bi-arrows-collapse me-1"></i> Compact
-                        </button>
-                    </div>
-                    <div id="dbMaintenanceResult" class="alert small d-none mb-3" role="status"></div>
-
-                    <h3 class="h6 mt-4">Recent database errors</h3>
-                    <p class="text-muted small">
-                        SQLite failures the app would otherwise have swallowed. An empty
-                        list here is good news.
-                    </p>
-                    <div class="table-responsive" style="max-height: 240px;">
-                        <table class="table table-sm table-striped align-middle mb-0">
-                            <thead class="sticky-top bg-body">
-                                <tr><th>When</th><th>Kind</th><th>Where</th><th>Message</th></tr>
-                            </thead>
-                            <tbody id="dbErrorsBody">
-                                <tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- Recovery -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4 mb-0">Recovery</h2>
-                    <p class="text-muted">
-                        If the database is damaged, salvage reads out everything still
-                        readable and builds a clean copy. It never modifies the current
-                        database — you see exactly how many rows survived before deciding
-                        whether to install it.
-                    </p>
-                    <div class="d-flex flex-wrap gap-2 mb-3">
-                        <button id="dbSalvageBtn" type="button" class="btn btn-outline-danger btn-sm">
-                            <i class="bi bi-life-preserver me-1"></i> Salvage database
-                        </button>
-                    </div>
-
-                    <div id="dbSalvageResult" class="d-none">
-                        <hr>
-                        <h3 class="h6">Salvaged copy ready</h3>
-                        <div class="row g-3 small mb-3">
-                            <div class="col-6 col-md-3"><strong>Method:</strong> <span id="dbSalvageMethod">–</span></div>
-                            <div class="col-6 col-md-3"><strong>Integrity:</strong> <span id="dbSalvageIntegrity">–</span></div>
-                            <div class="col-6 col-md-3"><strong>Rows lost:</strong> <span id="dbSalvageRowsLost">–</span></div>
-                            <div class="col-6 col-md-3"><strong>Size:</strong> <span id="dbSalvageSize">–</span></div>
-                        </div>
-                        <div class="table-responsive" style="max-height: 320px;">
-                            <table class="table table-sm align-middle mb-0">
-                                <thead class="sticky-top bg-body">
-                                    <tr>
-                                        <th>Table</th>
-                                        <th class="text-end">Before</th>
-                                        <th class="text-end">After</th>
-                                        <th class="text-end">Change</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="dbSalvageDiffBody"></tbody>
-                            </table>
-                        </div>
-                        <div class="d-flex flex-wrap gap-2 mt-3">
-                            <button id="dbSalvageApplyBtn" type="button" class="btn btn-danger btn-sm">
-                                <i class="bi bi-box-arrow-in-down me-1"></i> Install this database
-                            </button>
-                            <button id="dbSalvageDiscardBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                                Discard
-                            </button>
-                        </div>
-                    </div>
-
-                    <div id="dbQuarantineWrap" class="d-none mt-4">
-                        <h3 class="h6">Quarantined copies</h3>
-                        <p class="text-muted small mb-2">
-                            Snapshots of the database taken when corruption was detected.
-                            They are never offered for restore — they contain the damaged
-                            file — but they are the only surviving copy of what was lost.
-                        </p>
-                        <div class="table-responsive">
-                            <table class="table table-sm align-middle mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>Filename</th>
-                                        <th>Created</th>
-                                        <th class="text-end">Size</th>
-                                        <th class="text-end">Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="dbQuarantineBody"></tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Backups -->
-                <div class="clu-settings-panel mb-4">
-                    <div class="d-flex align-items-start justify-content-between mb-2">
-                        <div>
-                            <h2 class="h4 mb-0">Backups</h2>
-                            <p class="text-muted mb-0">Auto-created on container start (when the DB has changed). Up to 3 retained, plus any manual or pre-restore snapshots.</p>
-                        </div>
-                        <button id="dbBackupNowBtn" type="button" class="btn btn-outline-secondary btn-sm">
-                            <i class="bi bi-floppy me-1"></i> Back up now
-                        </button>
-                    </div>
-                    <div class="small mb-3">
-                        <strong>Last backup:</strong> <span id="dbLastBackup">–</span>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table table-sm align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th>Filename</th>
-                                    <th>Created</th>
-                                    <th class="text-end">Size</th>
-                                    <th class="text-end">Action</th>
-                                </tr>
-                            </thead>
-                            <tbody id="dbBackupsBody">
-                                <tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="alert alert-warning small mt-3 mb-0">
-                        <i class="bi bi-exclamation-triangle me-1"></i>
-                        Restoring replaces the current database. A safety snapshot of the
-                        current DB is taken automatically just before restore. Restart the
-                        app after restoring to ensure all background workers reload state.
-                    </div>
-                </div>
-            </div>
-
-            <!-- ========================================== -->
-            <!-- TAB 4: Styling -->
-            <!-- ========================================== -->
-            <!-- ========================================== -->
-            <!-- TAB: Notifications -->
-            <!-- ========================================== -->
-            <div class="tab-pane fade" id="notifications" role="tabpanel" aria-labelledby="notifications-tab">
-
+            <section class="clu-settings-section" id="notifications" data-section-title="Notifications" aria-label="Notifications" hidden>
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4"><i class="bi bi-bell me-2"></i>Push Notifications</h2>
                     <p class="text-muted">
@@ -2064,140 +1697,18 @@
                         {% endfor %}
                     </div>
                 </div>
-
                 {% call settings_save_bar('saveNotificationsBtn', 'saveNotificationSettings') %}
                     <button type="button" class="btn btn-outline-secondary" id="testNotificationBtn"
                         onclick="sendTestNotification()">
                         <i class="bi bi-send me-2" aria-hidden="true"></i>Send Test Notification
                     </button>
                 {% endcall %}
-            </div>
+            </section>
 
             <!-- ========================================== -->
-            <!-- TAB: Personalization -->
+            <!-- Recommendations -->
             <!-- ========================================== -->
-            <div class="tab-pane fade" id="personalization" role="tabpanel" aria-labelledby="personalization-tab">
-
-                <!-- Theme Selection (site default) -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4">Default Theme</h2>
-                    <p class="text-muted">
-                        The theme for users who haven't picked their own. Themes provided by
-                        <a href="https://bootswatch.com/" target="_blank">Bootswatch</a>, plus
-                        <a href="https://github.com/morhetz/gruvbox" target="_blank">Gruvbox</a> and
-                        <a href="https://catppuccin.com/" target="_blank">Catppuccin</a>.
-                        To change only your own theme, go to
-                        <a href="{{ url_for('auth.account') }}#appearance">My Account &rarr; Appearance</a>.
-                    </p>
-
-                    {% with select_id='bootstrapTheme',
-                            selected_theme=bootstrapTheme|default('default'),
-                            preview_note='Save settings to apply this theme.' %}
-                    {% include 'partials/theme_picker.html' %}
-                    {% endwith %}
-                </div>
-
-
-                <!-- Page Width (site default) -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4"><i class="bi bi-arrows-angle-expand me-2"></i>Default Page Width</h2>
-                    <p class="text-muted">
-                        How wide pages and the navigation bar are, for users who haven't picked their own.
-                        To change only your own, go to
-                        <a href="{{ url_for('auth.account') }}#appearance">My Account &rarr; Appearance</a>.
-                    </p>
-
-                    {% with picker_name='sitePageWidth', selected_width=pageWidth|default('auto') %}
-                    {% include 'partials/page_width_picker.html' %}
-                    {% endwith %}
-                </div>
-
-
-                <!-- Dashboard Layout (site default) -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4"><i class="bi bi-layout-text-window-reverse me-2"></i>Default Dashboard Layout</h2>
-                    <p class="text-muted">
-                        Which sections appear on the collection dashboard, and in what order, for users who
-                        haven't set their own. To change only your own layout, go to
-                        <a href="{{ url_for('auth.account') }}#dashboard">My Account &rarr; Dashboard Layout</a>.
-                    </p>
-
-                    {% with list_id='dashboardSectionsList',
-                            order=dashboard_order,
-                            hidden=dashboard_hidden,
-                            section_meta=dashboard_section_meta %}
-                    {% include 'partials/dashboard_layout_editor.html' %}
-                    {% endwith %}
-
-                    <div class="alert alert-info mt-2 mb-0">
-                        <i class="bi bi-info-circle me-1"></i>
-                        Changes take effect on the collection/home page after saving.
-                    </div>
-                </div>
-
-
-                <!-- Folder Thumbnail Style (site-wide) -->
-                <div class="clu-settings-panel mb-4">
-                    <h2 class="h4"><i class="bi bi-images me-2"></i>Folder Thumbnail Style</h2>
-                    <p class="text-muted">
-                        How cover art is composed for folders in
-                        <a href="{{ url_for('collection.collection') }}">Browse Library</a>.
-                        This is site-wide, not per user: each folder has one image,
-                        kept in the cache volume, so everyone sees the same art.
-                    </p>
-
-                    {# Rendered from folder_thumbnails.style_choices(), so adding a
-                       style to the STYLES registry puts it here with no template
-                       change. Previews come from tools/make_thumb_style_samples.py,
-                       which renders them with the real composers. #}
-                    <div class="row row-cols-2 row-cols-lg-4 g-3">
-                        {% for style in folderThumbnailStyles %}
-                        <div class="col">
-                            <input type="radio" class="btn-check" name="folderThumbnailStyle"
-                                id="thumbStyle-{{ style.id }}" value="{{ style.id }}"
-                                {% if folderThumbnailStyle == style.id %}checked{% endif %}>
-                            <label class="btn btn-outline-secondary clu-choice w-100 h-100 d-flex flex-column align-items-center p-3"
-                                for="thumbStyle-{{ style.id }}">
-                                <img src="{{ url_for('static', filename='images/thumb-style-' + style.id + '.png') }}"
-                                    alt="{{ style.label }} preview" class="mb-2"
-                                    style="width: 100px; height: 150px; object-fit: contain;">
-                                <span class="fw-semibold">{{ style.label }}</span>
-                                <small class="text-center opacity-75">{{ style.description }}</small>
-                            </label>
-                        </div>
-                        {% endfor %}
-                    </div>
-
-                    <div class="form-check form-switch mt-4">
-                        <input class="form-check-input" type="checkbox" role="switch"
-                            id="folderThumbnailNestedOverlay"
-                            {% if folderThumbnailNestedOverlay %}checked{% endif %}>
-                        <label class="form-check-label" for="folderThumbnailNestedOverlay">
-                            Overlay folder icon on nested folders
-                        </label>
-                        <small class="form-text text-muted d-block">
-                            A folder that holds other folders (a publisher, say) gets its
-                            art composited behind a folder icon, so it reads as a folder
-                            rather than a series. Turn this off to render nested folders
-                            in the selected style like any other.
-                        </small>
-                    </div>
-
-                    <div class="alert alert-info mt-3 mb-0">
-                        <i class="bi bi-info-circle me-1"></i>
-                        Changing the style only affects thumbnails generated from now on.
-                        Use <strong>Regenerate All Thumbnails</strong> below to apply it to
-                        art you already have.
-                    </div>
-                </div>
-
-                <div class="mb-3">
-                    <button type="button" class="btn btn-outline-danger" id="regenerateAllThumbnailsBtn">
-                        <i class="bi bi-arrow-repeat me-2" aria-hidden="true"></i>Regenerate All Thumbnails
-                    </button>
-                </div>
-
-                <!-- Recommendation Service -->
+            <section class="clu-settings-section" id="recommendations" data-section-title="Recommendations" aria-label="Recommendations" hidden>
                 <div class="clu-settings-panel mb-4">
                     <h2 class="h4"><i class="bi bi-stars text-warning"></i> Recommendation Service</h2>
                     <p class="text-muted">Configure AI-powered recommendations for your reading list. Use an API
@@ -2277,12 +1788,513 @@
                         </div>
                     </div>
                 </div>
+                {{ settings_save_bar('saveRecommendationsBtn', 'saveRecommendationSettings') }}
+            </section>
 
-                {{ settings_save_bar('savePersonalizationBtn', 'savePersonalizationSettings') }}
+            <!-- ========================================== -->
+            <!-- Site Defaults -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="site-defaults" data-section-title="Site Defaults" aria-label="Site Defaults" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Default Theme</h2>
+                    <p class="text-muted">
+                        The theme for users who haven't picked their own. Themes provided by
+                        <a href="https://bootswatch.com/" target="_blank">Bootswatch</a>, plus
+                        <a href="https://github.com/morhetz/gruvbox" target="_blank">Gruvbox</a> and
+                        <a href="https://catppuccin.com/" target="_blank">Catppuccin</a>.
+                        To change only your own theme, go to
+                        <a href="{{ url_for('auth.account') }}#appearance">My Account &rarr; Appearance</a>.
+                    </p>
 
-            </div>
+                    {% with select_id='bootstrapTheme',
+                            selected_theme=bootstrapTheme|default('default'),
+                            preview_note='Save settings to apply this theme.' %}
+                    {% include 'partials/theme_picker.html' %}
+                    {% endwith %}
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4"><i class="bi bi-arrows-angle-expand me-2"></i>Default Page Width</h2>
+                    <p class="text-muted">
+                        How wide pages and the navigation bar are, for users who haven't picked their own.
+                        To change only your own, go to
+                        <a href="{{ url_for('auth.account') }}#appearance">My Account &rarr; Appearance</a>.
+                    </p>
+
+                    {% with picker_name='sitePageWidth', selected_width=pageWidth|default('auto') %}
+                    {% include 'partials/page_width_picker.html' %}
+                    {% endwith %}
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4"><i class="bi bi-layout-text-window-reverse me-2"></i>Default Dashboard Layout</h2>
+                    <p class="text-muted">
+                        Which sections appear on the collection dashboard, and in what order, for users who
+                        haven't set their own. To change only your own layout, go to
+                        <a href="{{ url_for('auth.account') }}#dashboard">My Account &rarr; Dashboard Layout</a>.
+                    </p>
+
+                    {% with list_id='dashboardSectionsList',
+                            order=dashboard_order,
+                            hidden=dashboard_hidden,
+                            section_meta=dashboard_section_meta %}
+                    {% include 'partials/dashboard_layout_editor.html' %}
+                    {% endwith %}
+
+                    <div class="alert alert-info mt-2 mb-0">
+                        <i class="bi bi-info-circle me-1"></i>
+                        Changes take effect on the collection/home page after saving.
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4"><i class="bi bi-images me-2"></i>Folder Thumbnail Style</h2>
+                    <p class="text-muted">
+                        How cover art is composed for folders in
+                        <a href="{{ url_for('collection.collection') }}">Browse Library</a>.
+                        This is site-wide, not per user: each folder has one image,
+                        kept in the cache volume, so everyone sees the same art.
+                    </p>
+
+                    {# Rendered from folder_thumbnails.style_choices(), so adding a
+                       style to the STYLES registry puts it here with no template
+                       change. Previews come from tools/make_thumb_style_samples.py,
+                       which renders them with the real composers. #}
+                    <div class="row row-cols-2 row-cols-lg-4 g-3">
+                        {% for style in folderThumbnailStyles %}
+                        <div class="col">
+                            <input type="radio" class="btn-check" name="folderThumbnailStyle"
+                                id="thumbStyle-{{ style.id }}" value="{{ style.id }}"
+                                {% if folderThumbnailStyle == style.id %}checked{% endif %}>
+                            <label class="btn btn-outline-secondary clu-choice w-100 h-100 d-flex flex-column align-items-center p-3"
+                                for="thumbStyle-{{ style.id }}">
+                                <img src="{{ url_for('static', filename='images/thumb-style-' + style.id + '.png') }}"
+                                    alt="{{ style.label }} preview" class="mb-2"
+                                    style="width: 100px; height: 150px; object-fit: contain;">
+                                <span class="fw-semibold">{{ style.label }}</span>
+                                <small class="text-center opacity-75">{{ style.description }}</small>
+                            </label>
+                        </div>
+                        {% endfor %}
+                    </div>
+
+                    <div class="form-check form-switch mt-4">
+                        <input class="form-check-input" type="checkbox" role="switch"
+                            id="folderThumbnailNestedOverlay"
+                            {% if folderThumbnailNestedOverlay %}checked{% endif %}>
+                        <label class="form-check-label" for="folderThumbnailNestedOverlay">
+                            Overlay folder icon on nested folders
+                        </label>
+                        <small class="form-text text-muted d-block">
+                            A folder that holds other folders (a publisher, say) gets its
+                            art composited behind a folder icon, so it reads as a folder
+                            rather than a series. Turn this off to render nested folders
+                            in the selected style like any other.
+                        </small>
+                    </div>
+
+                    <div class="alert alert-info mt-3 mb-0">
+                        <i class="bi bi-info-circle me-1"></i>
+                        Changing the style only affects thumbnails generated from now on.
+                        Use <strong>Regenerate All Thumbnails</strong> below to apply it to
+                        art you already have.
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <button type="button" class="btn btn-outline-danger" id="regenerateAllThumbnailsBtn">
+                        <i class="bi bi-arrow-repeat me-2" aria-hidden="true"></i>Regenerate All Thumbnails
+                    </button>
+                </div>
+                {{ settings_save_bar('saveSiteDefaultsBtn', 'saveSiteDefaultSettings') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Single Sign-On -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="sso" data-section-title="Single Sign-On" aria-label="Single Sign-On" hidden>
+                <div class="clu-settings-panel mb-4" id="ssoPanel">
+                    <h2 class="h4">Single Sign-On (reverse proxy)</h2>
+                    <p class="text-muted">Sign users in from the identity headers of an auth proxy in front of CLU
+                        (Authentik, Authelia, oauth2-proxy, Tailscale serve). The headers are honoured only on
+                        requests that reach CLU from the proxy addresses listed here. Any other request gets the
+                        normal login, and is never treated as the Store Owner.</p>
+
+                    <div class="alert alert-warning d-none" id="ssoEnvNotice" role="alert">
+                        <code>CLU_SSO_DISABLED</code> is set, so single sign-on is off whatever is saved here.
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-md-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" id="ssoEnabled">
+                                <label class="form-check-label" for="ssoEnabled">Sign users in from the proxy's headers</label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoTrustedProxies" class="form-label">Trusted proxy addresses</label>
+                            <input type="text" class="form-control" id="ssoTrustedProxies"
+                                placeholder="172.18.0.5, 10.0.0.0/29" autocomplete="off">
+                            <small class="form-text text-muted">Comma-separated IP addresses or CIDR ranges. List the
+                                proxy itself, not a whole Docker network: every address listed can sign in as anyone.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoLogoutUrl" class="form-label">Sign-out URL (optional)</label>
+                            <input type="text" class="form-control" id="ssoLogoutUrl"
+                                placeholder="https://auth.example.com/if/flow/default-invalidation-flow/" autocomplete="off">
+                            <small class="form-text text-muted">Where the Logout menu entry sends a user the proxy signed in.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoUserHeader" class="form-label">Username header</label>
+                            <input type="text" class="form-control" id="ssoUserHeader" autocomplete="off">
+                            <small class="form-text text-muted">Authentik: <code>X-authentik-username</code>. Authelia:
+                                <code>Remote-User</code>. oauth2-proxy: <code>X-Forwarded-User</code>.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoGroupsHeader" class="form-label">Groups header (optional)</label>
+                            <input type="text" class="form-control" id="ssoGroupsHeader" autocomplete="off">
+                            <small class="form-text text-muted">Authentik: <code>X-authentik-groups</code>. Authelia:
+                                <code>Remote-Groups</code>. oauth2-proxy: <code>X-Forwarded-Groups</code>.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoGroupRoles" class="form-label">Group to role map</label>
+                            <textarea class="form-control" id="ssoGroupRoles" rows="3"
+                                placeholder="comics-admins=owner&#10;comics-staff=clerk"></textarea>
+                            <small class="form-text text-muted">One <code>group=role</code> per line (owner, clerk or
+                                reader). The highest role wins. Accounts the proxy created follow their groups at
+                                every visit; accounts you create on the Users page keep the role you gave them.</small>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="ssoDefaultRole" class="form-label">Role when no group matches</label>
+                            <select class="form-select" id="ssoDefaultRole">
+                                <option value="reader">Reader</option>
+                                <option value="clerk">Clerk</option>
+                                <option value="none">No access</option>
+                            </select>
+                            <div class="form-check form-switch mt-3">
+                                <input class="form-check-input" type="checkbox" role="switch" id="ssoAutoCreate">
+                                <label class="form-check-label" for="ssoAutoCreate">Create an account at a user's first visit</label>
+                            </div>
+                            <small class="form-text text-muted">A new Reader or Clerk sees nothing until you grant
+                                folders on the Users page.</small>
+                        </div>
+                        <div class="col-md-12">
+                            <div class="border rounded p-3 small" id="ssoReadout" aria-live="polite">Checking this request...</div>
+                        </div>
+                        <div class="col-md-12">
+                            <button type="button" class="btn btn-primary" id="saveSsoBtn" onclick="saveSsoSettings()">
+                                Save Single Sign-On
+                            </button>
+                            <small class="form-text text-muted ms-2">Unrelated to Custom Headers on the Download and
+                                API tab, which CLU sends on its own download requests.</small>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Performance and Time -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="performance" data-section-title="Performance and Time" aria-label="Performance and Time" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Performance & Timeout Settings</h2>
+                    <p class="text-muted">Configure timeout settings for large file operations and performance
+                        optimizations.</p>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <label for="operationTimeout" class="form-label">Operation Timeout (seconds)</label>
+                            <input type="number" name="operationTimeout" id="operationTimeout" data-setting="operation_timeout"
+                                value="{{ operationTimeout }}" class="form-control" min="300" max="7200">
+                            <small class="form-text text-muted">
+                                Timeout for large file operations (convert, rebuild). Default: 3600 seconds (1 hour).
+                                Minimum: 300 seconds (5 minutes).
+                            </small>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="largeFileThreshold" class="form-label">Large File Threshold (MB)</label>
+                            <input type="number" name="largeFileThreshold" id="largeFileThreshold" data-setting="large_file_threshold"
+                                value="{{ largeFileThreshold }}" class="form-control" min="100" max="2000">
+                            <small class="form-text text-muted">
+                                Files larger than this size (in MB) will get enhanced progress reporting. Default: 500
+                                MB.
+                            </small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Timezone Settings</h2>
+                    <p class="text-muted">Set your local timezone for accurate reading history tracking.</p>
+                    <div class="row">
+                        <div class="col-md-6">
+                            <label for="timezone" class="form-label">Timezone</label>
+                            <select name="timezone" id="timezone" data-setting="timezone" class="form-select">
+                                <option value="UTC" {% if timezone=='UTC' %}selected{% endif %}>UTC</option>
+                                <option value="-12" {% if timezone=='-12' %}selected{% endif %}>UTC-12 (Baker Island)
+                                </option>
+                                <option value="-11" {% if timezone=='-11' %}selected{% endif %}>UTC-11 (Samoa)</option>
+                                <option value="-10" {% if timezone=='-10' %}selected{% endif %}>UTC-10 (Hawaii)</option>
+                                <option value="-9" {% if timezone=='-9' %}selected{% endif %}>UTC-9 (Alaska)</option>
+                                <option value="-8" {% if timezone=='-8' %}selected{% endif %}>UTC-8 (Pacific)</option>
+                                <option value="-7" {% if timezone=='-7' %}selected{% endif %}>UTC-7 (Mountain)</option>
+                                <option value="-6" {% if timezone=='-6' %}selected{% endif %}>UTC-6 (Central)</option>
+                                <option value="-5" {% if timezone=='-5' %}selected{% endif %}>UTC-5 (Eastern)</option>
+                                <option value="-4" {% if timezone=='-4' %}selected{% endif %}>UTC-4 (Atlantic)</option>
+                                <option value="-3" {% if timezone=='-3' %}selected{% endif %}>UTC-3 (Brazil)</option>
+                                <option value="0" {% if timezone=='0' %}selected{% endif %}>UTC+0 (London)</option>
+                                <option value="1" {% if timezone=='1' %}selected{% endif %}>UTC+1 (Paris)</option>
+                                <option value="2" {% if timezone=='2' %}selected{% endif %}>UTC+2 (Cairo)</option>
+                                <option value="5.5" {% if timezone=='5.5' %}selected{% endif %}>UTC+5:30 (India)
+                                </option>
+                                <option value="8" {% if timezone=='8' %}selected{% endif %}>UTC+8 (Singapore)</option>
+                                <option value="9" {% if timezone=='9' %}selected{% endif %}>UTC+9 (Tokyo)</option>
+                                <option value="10" {% if timezone=='10' %}selected{% endif %}>UTC+10 (Sydney)</option>
+                                <option value="12" {% if timezone=='12' %}selected{% endif %}>UTC+12 (Auckland)</option>
+                            </select>
+                            <small class="form-text text-muted">
+                                Affects how reading history dates are displayed on the Insights page.
+                            </small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Cache Management</h2>
+                    <p class="text-muted">Clear cached data to refresh statistics and file listings.</p>
+                    <div class="row">
+                        <div class="col-md-6">
+                            <button type="button" id="clearCacheBtn" class="btn btn-outline-secondary">
+                                <i class="bi bi-trash"></i> Clear All Caches
+                            </button>
+                            <small class="form-text text-muted d-block mt-2">
+                                Clears directory cache and statistics cache (Insights charts). Use this if data appears
+                                stale.
+                            </small>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-performance-btn', 'saveSettingsSection', 'performance') }}
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Database -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="database" data-section-title="Database" aria-label="Database" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <h2 class="h4 mb-0">Current Database</h2>
+                        <span id="dbIntegrityBadge" class="badge d-none"></span>
+                    </div>
+                    <p class="text-muted">SQLite file size and row counts per table.</p>
+                    <div id="dbIntegrityAlert" class="alert alert-danger small d-none" role="alert">
+                        <i class="bi bi-exclamation-octagon me-1"></i>
+                        <span id="dbIntegrityAlertMsg"></span>
+                    </div>
+                    <div class="row g-3 small mb-3">
+                        <div class="col-12 col-md-6"><strong>Path:</strong> <code id="dbStatsPath">–</code></div>
+                        <div class="col-6 col-md-3"><strong>DB size:</strong> <span id="dbStatsSize">–</span></div>
+                        <div class="col-6 col-md-3"><strong>WAL / SHM:</strong> <span id="dbStatsWal">–</span></div>
+                        <div class="col-6 col-md-3"><strong>Tables:</strong> <span id="dbStatsTableCount">–</span></div>
+                        <div class="col-6 col-md-3"><strong>Total rows:</strong> <span id="dbStatsTotalRows">–</span></div>
+                        <div class="col-6 col-md-3"><strong>Reclaimable:</strong> <span id="dbStatsReclaimable">–</span></div>
+                        <div class="col-6 col-md-3"><strong>Journal / sync:</strong> <span id="dbStatsPragmas">–</span></div>
+                        <div class="col-12"><strong>Storage:</strong> <span id="dbStatsStorage">–</span></div>
+                        <div class="col-12"><strong>Last checked:</strong> <span id="dbStatsCheckedAt">–</span></div>
+                    </div>
+                    <div id="dbStorageAlert" class="alert small d-none" role="alert">
+                        <i class="bi bi-hdd-network me-1"></i>
+                        <span id="dbStorageAlertMsg"></span>
+                    </div>
+                    <div class="table-responsive" style="max-height: 320px;">
+                        <table class="table table-sm table-striped align-middle mb-0">
+                            <thead class="sticky-top bg-body">
+                                <tr><th>Table</th><th class="text-end">Rows</th></tr>
+                            </thead>
+                            <tbody id="dbStatsTablesBody">
+                                <tr><td colspan="2" class="text-muted text-center">Loading…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4 mb-0">Health &amp; Maintenance</h2>
+                    <p class="text-muted">
+                        Check the database for damage, reclaim unused space and flush the
+                        write-ahead log. Safe to run while the app is in use.
+                    </p>
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        <button id="dbIntegrityQuickBtn" type="button" class="btn btn-primary btn-sm">
+                            <i class="bi bi-heart-pulse me-1"></i> Run integrity check
+                        </button>
+                        <button id="dbIntegrityFullBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-search me-1"></i> Full check
+                        </button>
+                        <button id="dbCheckpointBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-journal-arrow-down me-1"></i> Checkpoint WAL
+                        </button>
+                        <button id="dbOptimizeBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-speedometer2 me-1"></i> Optimize
+                        </button>
+                        <button id="dbCompactBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-arrows-collapse me-1"></i> Compact
+                        </button>
+                    </div>
+                    <div id="dbMaintenanceResult" class="alert small d-none mb-3" role="status"></div>
+
+                    <h3 class="h6 mt-4">Recent database errors</h3>
+                    <p class="text-muted small">
+                        SQLite failures the app would otherwise have swallowed. An empty
+                        list here is good news.
+                    </p>
+                    <div class="table-responsive" style="max-height: 240px;">
+                        <table class="table table-sm table-striped align-middle mb-0">
+                            <thead class="sticky-top bg-body">
+                                <tr><th>When</th><th>Kind</th><th>Where</th><th>Message</th></tr>
+                            </thead>
+                            <tbody id="dbErrorsBody">
+                                <tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4 mb-0">Recovery</h2>
+                    <p class="text-muted">
+                        If the database is damaged, salvage reads out everything still
+                        readable and builds a clean copy. It never modifies the current
+                        database — you see exactly how many rows survived before deciding
+                        whether to install it.
+                    </p>
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        <button id="dbSalvageBtn" type="button" class="btn btn-outline-danger btn-sm">
+                            <i class="bi bi-life-preserver me-1"></i> Salvage database
+                        </button>
+                    </div>
+
+                    <div id="dbSalvageResult" class="d-none">
+                        <hr>
+                        <h3 class="h6">Salvaged copy ready</h3>
+                        <div class="row g-3 small mb-3">
+                            <div class="col-6 col-md-3"><strong>Method:</strong> <span id="dbSalvageMethod">–</span></div>
+                            <div class="col-6 col-md-3"><strong>Integrity:</strong> <span id="dbSalvageIntegrity">–</span></div>
+                            <div class="col-6 col-md-3"><strong>Rows lost:</strong> <span id="dbSalvageRowsLost">–</span></div>
+                            <div class="col-6 col-md-3"><strong>Size:</strong> <span id="dbSalvageSize">–</span></div>
+                        </div>
+                        <div class="table-responsive" style="max-height: 320px;">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead class="sticky-top bg-body">
+                                    <tr>
+                                        <th>Table</th>
+                                        <th class="text-end">Before</th>
+                                        <th class="text-end">After</th>
+                                        <th class="text-end">Change</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="dbSalvageDiffBody"></tbody>
+                            </table>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 mt-3">
+                            <button id="dbSalvageApplyBtn" type="button" class="btn btn-danger btn-sm">
+                                <i class="bi bi-box-arrow-in-down me-1"></i> Install this database
+                            </button>
+                            <button id="dbSalvageDiscardBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                                Discard
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="dbQuarantineWrap" class="d-none mt-4">
+                        <h3 class="h6">Quarantined copies</h3>
+                        <p class="text-muted small mb-2">
+                            Snapshots of the database taken when corruption was detected.
+                            They are never offered for restore — they contain the damaged
+                            file — but they are the only surviving copy of what was lost.
+                        </p>
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Filename</th>
+                                        <th>Created</th>
+                                        <th class="text-end">Size</th>
+                                        <th class="text-end">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="dbQuarantineBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="clu-settings-panel mb-4">
+                    <div class="d-flex align-items-start justify-content-between mb-2">
+                        <div>
+                            <h2 class="h4 mb-0">Backups</h2>
+                            <p class="text-muted mb-0">Auto-created on container start (when the DB has changed). Up to 3 retained, plus any manual or pre-restore snapshots.</p>
+                        </div>
+                        <button id="dbBackupNowBtn" type="button" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-floppy me-1"></i> Back up now
+                        </button>
+                    </div>
+                    <div class="small mb-3">
+                        <strong>Last backup:</strong> <span id="dbLastBackup">–</span>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Filename</th>
+                                    <th>Created</th>
+                                    <th class="text-end">Size</th>
+                                    <th class="text-end">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="dbBackupsBody">
+                                <tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="alert alert-warning small mt-3 mb-0">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        Restoring replaces the current database. A safety snapshot of the
+                        current DB is taken automatically just before restore. Restart the
+                        app after restoring to ensure all background workers reload state.
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================== -->
+            <!-- Logging -->
+            <!-- ========================================== -->
+            <section class="clu-settings-section" id="logging" data-section-title="Logging" aria-label="Logging" hidden>
+                <div class="clu-settings-panel mb-4">
+                    <h2 class="h4">Logging & Debugging</h2>
+                    <p class="text-muted">Configure application logging settings. Debug logging provides detailed
+                        diagnostic information useful for troubleshooting.</p>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" id="enableDebugLogging" data-setting="enable_debug_logging"
+                                    name="enableDebugLogging" {% if enableDebugLogging %}checked{% endif %}>
+                                <label class="form-check-label" for="enableDebugLogging">{% if enableDebugLogging
+                                    %}Disable{% else %}Enable{% endif %} Debug Logging</label>
+                                <small class="form-text text-muted">
+                                    <br />When enabled, detailed debug messages will appear in the <a href="{{ request.script_root }}/app-logs"
+                                        target="_blank">App Logs</a>. This can help with troubleshooting but may
+                                    increase log file size. Changes take effect after saving.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {{ settings_save_bar('save-logging-btn', 'saveSettingsSection', 'logging') }}
+            </section>
         </div>
-
     </div>
 
 </div>
@@ -2419,6 +2431,7 @@
 <script src="{{ asset('js/clu-personalization.js') }}"></script>
 <script src="{{ asset('js/database_panel.js') }}"></script>
 <script src="{{ asset('js/kavita.js') }}"></script>
+<script src="{{ asset('js/settings-page.js') }}"></script>
 <script>
     // The Komga schedule time is stored as UTC, like every other schedule time.
     // data-utc is the source of truth so the field can be re-rendered whenever
@@ -2499,8 +2512,8 @@
         }
     }
 
-    // Runs a tab's save steps ([label, step] pairs, each resolving like
-    // postSettings) behind the tab's Save button. Every step runs even when
+    // Runs a section's save steps ([label, step] pairs, each resolving like
+    // postSettings) behind the section's Save button. Every step runs even when
     // one fails, then one toast reports the outcome. Resolves to true when
     // everything saved.
     async function runTabSave(buttonId, steps, savedMessage) {
@@ -2521,7 +2534,11 @@
         }
 
         if (failed.length) CLU.toast('Could not save ' + failed.join('; '), 'error');
-        else CLU.toast(savedMessage, 'success');
+        else {
+            // settings-page.js clears the section's unsaved-changes marker.
+            btn.dispatchEvent(new CustomEvent('clu:settings-saved', { bubbles: true }));
+            CLU.toast(savedMessage, 'success');
+        }
         return failed.length === 0;
     }
 
@@ -2544,8 +2561,20 @@
         Object.values(personalizationSections).forEach(s => { s.saved = JSON.stringify(s.read()); });
     }
 
-    async function savePersonalizationSettings() {
-        const changed = Object.values(personalizationSections)
+    // Site Defaults is four of these sections and Recommendations the fifth;
+    // each Save sends only its own, and of those only the changed ones.
+    function saveSiteDefaultSettings() {
+        return savePersonalizationSettings('saveSiteDefaultsBtn', ['theme', 'pageWidth', 'dashboard', 'thumbnails'],
+            'Site defaults saved');
+    }
+
+    function saveRecommendationSettings() {
+        return savePersonalizationSettings('saveRecommendationsBtn', ['recommendations'],
+            'Recommendation settings saved');
+    }
+
+    async function savePersonalizationSettings(buttonId, keys, savedMessage) {
+        const changed = keys.map(key => personalizationSections[key])
             .map(section => ({ section, json: JSON.stringify(section.read()) }))
             .filter(c => c.json !== c.section.saved);
         if (!changed.length) {
@@ -2555,13 +2584,13 @@
         const has = section => changed.some(c => c.section === section);
         const { pageWidth, thumbnails } = personalizationSections;
 
-        let message = 'Personalization settings saved';
+        let message = savedMessage;
         if (has(thumbnails)) message += '. Existing folder thumbnails keep their look until regenerated';
         if (has(pageWidth)) message += '. Reloading for the new page width…';
 
         // Each section is marked saved as it succeeds, so after a partial
         // failure the next Save re-sends only what failed.
-        const saved = await runTabSave('savePersonalizationBtn', changed.map(c => [c.section.label, async () => {
+        const saved = await runTabSave(buttonId, changed.map(c => [c.section.label, async () => {
             const error = await postSettings(c.section.url, JSON.parse(c.json));
             if (!error) c.section.saved = c.json;
             return error;
@@ -2576,54 +2605,50 @@
     }
 
     // =========================================
-    // Tab-specific AJAX Save Functions
+    // Section saves
     // =========================================
+    // Plain settings are tagged data-setting and saved by
+    // saveSettingsSection (static/js/settings-page.js) through
+    // /api/setup/settings, the Guided Setup's partial save. What follows adds
+    // the values a data-setting input cannot carry, and the steps that go to
+    // a route of their own.
 
-    async function saveFileProcessingSettings() {
-        const data = {
-            watch: document.getElementById('watch')?.value || '',
-            target: document.getElementById('target')?.value || '',
-            monitorEnabled: document.getElementById('monitorEnabled')?.checked || false,
-            autoConvert: document.getElementById('autoConvert')?.checked || false,
-            readSubdirectories: document.getElementById('readSubdirectories')?.checked || false,
-            autoRenameMonitor: document.getElementById('autoRenameMonitor')?.checked ?? true,
-            moveDirectory: document.getElementById('moveDirectory')?.checked || false,
-            consolidateDirectories: document.getElementById('consolidateDirectories')?.checked || false,
-            ignored_extensions: document.getElementById('ignored_extensions')?.value || '',
-            autoCleanupOrphanFiles: document.getElementById('autoCleanupOrphanFiles')?.checked || false,
-            cleanupIntervalHours: document.getElementById('cleanupIntervalHours')?.value || '24',
-            convertSubdirectories: document.getElementById('convertSubdirectories')?.checked || false,
-            pdfImageFormat: document.getElementById('pdfImageFormat')?.value || 'jpeg',
-            skippedFiles: document.getElementById('skippedFiles')?.value || '',
-            deletedFiles: document.getElementById('deletedFiles')?.value || '',
-            enableCustomRename: document.getElementById('enableCustomRename')?.checked || false,
-            customRenamePattern: document.getElementById('customRenamePattern')?.value || '',
-            issuePadWidth: document.getElementById('issuePadWidth')?.value || '3',
-            renameCleanSpacesEnabled: document.getElementById('renameCleanSpacesEnabled')?.checked || false,
-            renameCleanSpacesMode: document.querySelector('input[name="renameCleanSpacesMode"]:checked')?.value || 'replace',
-            renameCleanSpacesReplacement: document.getElementById('renameCleanSpacesReplacement')?.value || '_',
-            renameCharMap: collectCharMap(),
-            smartRenamePreviewEnabled: document.getElementById('smartRenamePreviewEnabled')?.checked ?? true,
-            smartRenameRecursive: document.getElementById('smartRenameRecursive')?.checked ?? true,
-            smartRenameExcludeTerms: document.getElementById('smartRenameExcludeTerms')?.value ?? '',
-            enableAutoRename: document.getElementById('enableAutoRename')?.checked || false,
-            enableAutoMove: document.getElementById('enableAutoMove')?.checked || false,
-            customMovePattern: document.getElementById('customMovePattern')?.value || '',
-            trashEnabled: document.getElementById('trashEnabled')?.checked || false,
-            trashDir: document.getElementById('trashDir')?.value || '',
-            trashMaxSizeMb: document.getElementById('trashMaxSizeMb')?.value || '1024',
-            hiddenDirectories: document.getElementById('hiddenDirectories')?.value || '@eaDir',
-            autoFolderThumbnails: document.getElementById('autoFolderThumbnails')?.checked ?? true,
-            autoMetadataOnMove: document.getElementById('autoMetadataOnMove')?.checked ?? true,
-            dateCheckMode: document.getElementById('dateCheckMode')?.value || 'off',
-            dateCheckToleranceYears: document.getElementById('dateCheckToleranceYears')?.value || '2'
-        };
+    settingsSectionExtras['naming'] = {
+        addTo(body) { body.rename_char_replacements = collectCharMap(); }
+    };
 
-        const saved = await runTabSave('saveFileProcessingBtn', [
-            ['File Processing', () => postSettings('/api/config/file-processing', data)]
-        ], 'File processing settings saved');
-        if (saved) refreshMonitorStatusSoon();
-    }
+    settingsSectionExtras['direct-downloads'] = {
+        addTo(body) { body.download_provider_priority = getProviderPriorityValue(); }
+    };
+
+    // WATCH/TARGET and the monitor switch have their own routes, which the
+    // Guided Setup uses too: the paths are checked against the libraries, and
+    // the switch starts or stops the monitor.
+    settingsSectionExtras['folder-monitoring'] = {
+        steps(layout) {
+            return [
+                ['Watch and Target folders', async () => {
+                    const response = await fetch(layout.dataset.folderPathsUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            watch: document.getElementById('watch')?.value || '',
+                            target: document.getElementById('target')?.value || ''
+                        })
+                    }).catch(e => ({ error: e }));
+                    if (response.error) return response.error.message;
+                    const result = await response.json().catch(() => ({}));
+                    if (!result.success) return result.error || ('the server answered ' + response.status);
+                    (result.warnings || []).forEach(w => CLU.toast(w, 'warning'));
+                    return null;
+                }],
+                ['Folder Monitoring switch', () => postSettings(layout.dataset.folderMonitorUrl, {
+                    enabled: !!document.getElementById('monitorEnabled')?.checked
+                })]
+            ];
+        },
+        afterSave() { refreshMonitorStatusSoon(); }
+    };
 
     // =========================================
     // Folder Monitoring status
@@ -2787,28 +2812,13 @@
         renderProviderList();
     })();
 
-    async function saveDownloadApiSettings() {
-        const data = {
-            customHeaders: document.getElementById('customHeaders')?.value || '',
-            pixeldrainApiKey: document.getElementById('pixeldrainApiKey')?.value || '',
-            comicvineApiKey: document.getElementById('comicvineApiKey')?.value || '',
-            downloadProviderPriority: getProviderPriorityValue(),
-            // Search Variant Settings. A missing element is left out of the
-            // payload (undefined), and the server keeps the stored value.
-            publicationTypes: document.getElementById('publicationTypes')?.value,
-            variantTypes: document.getElementById('variantTypes')?.value,
-            oneshotFolders: document.getElementById('oneshotFolders')?.value,
-            downloadPacks: document.getElementById('downloadPacks')?.checked ?? false,
-            // Left out when the switch is absent, so the server keeps the stored value.
-            flaresolverrEnabled: document.getElementById('flaresolverrEnabled')?.checked,
-            downloadAllowPrivateHosts: document.getElementById('downloadAllowPrivateHosts')?.checked
-        };
-
-        await runTabSave('saveDownloadApiBtn', [
-            ['Download and API', () => postSettings('/api/config/download-api', data)],
+    // Komga and Kavita: each saves through its own route, only when its form
+    // is configured and changed (saveKomgaConfig, CLU.kavita.saveConfig).
+    async function saveReadingSyncSettings() {
+        await runTabSave('saveReadingSyncBtn', [
             ['Komga', saveKomgaConfig],
             ['Kavita', CLU.kavita.saveConfig]
-        ], 'Download and API settings saved');
+        ], 'Komga and Kavita settings saved');
     }
 
     async function testFlaresolverr() {
@@ -2928,25 +2938,6 @@
     }
 
     document.addEventListener('DOMContentLoaded', loadSsoSettings);
-
-    async function saveSystemPerfSettings() {
-        const data = {
-            operationTimeout: document.getElementById('operationTimeout')?.value || '3600',
-            largeFileThreshold: document.getElementById('largeFileThreshold')?.value || '500',
-            timezone: document.getElementById('timezone')?.value || 'UTC',
-            ignored_terms: document.getElementById('ignored_terms')?.value || '',
-            ignored_files: document.getElementById('ignored_files')?.value || '',
-            enableDebugLogging: document.getElementById('enableDebugLogging')?.checked || false,
-            opdsMarkRead: document.getElementById('opdsMarkRead')?.checked,
-            xmlYear: document.getElementById('xmlYear')?.checked || false,
-            xmlMarkdown: document.getElementById('xmlMarkdown')?.checked || false,
-            xmlList: document.getElementById('xmlList')?.checked || false
-        };
-
-        await runTabSave('saveSystemPerfBtn', [
-            ['System and Performance', () => postSettings('/api/config/system-perf', data)]
-        ], 'System and performance settings saved');
-    }
 
     // Readers for the Personalization sections (personalizationSections).
 
@@ -5815,56 +5806,5 @@
         }
     }
 
-    // The open tab lives in the URL hash (/config#metadata-providers): the
-    // Guided Setup links straight to a section, and a reload or a shared link
-    // comes back to the tab that was open instead of Libraries.
-    (function () {
-        function showTabFromHash() {
-            const id = (window.location.hash || '').slice(1);
-            if (!/^[a-z-]+$/.test(id)) return;
-            const tab = document.getElementById(id + '-tab');
-            if (tab && tab.dataset.bsToggle === 'tab') bootstrap.Tab.getOrCreateInstance(tab).show();
-        }
-
-        // The hash is also a pane's id, so on a fresh visit the browser
-        // scrolls to the pane and hides the page header and tabs. Keep the
-        // top of the page. A reload is left alone: it restores where the
-        // reader was. The browser keeps re-applying the anchor until the
-        // page has loaded, so the reset runs again at 'load' -- unless the
-        // reader has started scrolling by then, which a slow load allows.
-        let readerScrolled = false;
-        ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (type) {
-            window.addEventListener(type, function () { readerScrolled = true; },
-                { once: true, passive: true });
-        });
-
-        function keepTopOfPage() {
-            if (readerScrolled) return;
-            const nav = performance.getEntriesByType('navigation')[0];
-            if (nav && nav.type === 'reload') return;
-            const id = (window.location.hash || '').slice(1);
-            if (!/^[a-z-]+$/.test(id) || !document.getElementById(id + '-tab')) return;
-            setTimeout(function () { if (!readerScrolled) window.scrollTo(0, 0); }, 0);
-        }
-        window.addEventListener('load', keepTopOfPage);
-
-        document.addEventListener('DOMContentLoaded', function () {
-            showTabFromHash();
-            keepTopOfPage();
-            document.querySelectorAll('#configTabs [data-bs-toggle="tab"]').forEach(function (tab) {
-                tab.addEventListener('shown.bs.tab', function () {
-                    // replaceState: switching tabs should not fill the Back
-                    // button's history, and unlike assigning location.hash
-                    // it does not scroll the page to the pane.
-                    const hash = '#' + tab.id.replace(/-tab$/, '');
-                    if (window.location.hash !== hash) history.replaceState(history.state, '', hash);
-                });
-            });
-        });
-
-        // A link to another tab on this page (/config#database) changes only
-        // the hash, which does not reload the page.
-        window.addEventListener('hashchange', showTabFromHash);
-    })();
 </script>
 {% endblock %}

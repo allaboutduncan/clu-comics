@@ -211,7 +211,7 @@
         }
     }
 
-    // A step of the Download and API tab's Save: resolves to null when saved
+    // A step of the Komga and Kavita section's Save: resolves to null when saved
     // or when there was nothing to save, else to the error text. It posts only
     // when the form changed, so saving another setting on the tab does not
     // reschedule the sync.

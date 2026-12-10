@@ -264,7 +264,7 @@
                 const header = sectionHeader('Usenet (Indexers)', 'hdd-network');
                 const clientNote = data.has_client ? '' : alertBox(
                     'alert-warning', 'exclamation-triangle',
-                    'No active download client — set one active on the Download Clients tab to send NZBs.'
+                    'No active download client — set one active in Settings, Clients and Indexers, to send NZBs.'
                 );
                 const errNote = (data.errors && data.errors.length)
                     ? alertBox('alert-danger', 'exclamation-octagon',

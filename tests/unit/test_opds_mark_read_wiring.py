@@ -45,24 +45,17 @@ class TestSetting:
 
 
 class TestConfigPage:
-    def test_saved_only_when_sent_by_the_handler_the_tab_posts_to(self):
-        """The switch is on the System and Performance tab. Its save was once
-        written into the Download tab's handler, so the page said "saved" and
-        the setting never changed."""
-        html = _read("templates", "config.html")
-        save_js = html.split("opdsMarkRead: document.getElementById")[1]
-        assert save_js.index("/api/config/system-perf") < save_js.index("function ")
-        handler = ast.unparse(_function(_read("app.py"), "save_system_perf_config")).replace("'", '"')
-        assert '"opdsMarkRead" in data' in handler
-        assert 'set_setting("OPDS_MARK_READ"' in handler
+    def test_saved_by_the_section_it_sits_in(self):
+        """Its save was once written into another tab's handler, so the page
+        said "saved" and the setting never changed. Now the API and OPDS
+        section's own Save sends it to the partial save."""
+        from tests.unit.settings_page_wiring import assert_saved_by_section
+
+        assert_saved_by_section(_read("templates", "config.html"), "opdsMarkRead",
+                                "opds_mark_read", "api-opds")
 
     def test_rendered_from_the_setting(self):
         assert 'opdsMarkRead=st["OPDS_MARK_READ"]' in _read("app.py")
-
-    def test_the_switch_is_on_the_page_and_in_the_payload(self):
-        html = _read("templates", "config.html")
-        assert 'id="opdsMarkRead"' in html
-        assert "opdsMarkRead: document.getElementById('opdsMarkRead')?.checked" in html
 
 
 class TestStreamWritesOnlyCompletion:

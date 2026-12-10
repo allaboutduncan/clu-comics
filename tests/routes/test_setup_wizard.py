@@ -316,6 +316,120 @@ class TestSettingsApi:
         assert is_download_packs_enabled() is True
 
 
+class TestSettingsPageKeys:
+    """Keys the Settings page's sections save through the same endpoint."""
+
+    @pytest.mark.parametrize("key, value", [
+        ("read_subdirectories", True),
+        ("move_directory", True),
+        ("consolidate_directories", True),
+        ("ignored_extensions", ".tmp,.part"),
+        ("auto_cleanup_orphan_files", False),
+        ("cleanup_interval_hours", 6),
+        ("convert_subdirectories", True),
+        ("pdf_image_format", "webp"),
+        ("skipped_files", ".xml,.txt"),
+        ("deleted_files", ".nfo"),
+        ("hidden_directories", "@eaDir, .snapshot"),
+        ("auto_folder_thumbnails", False),
+        ("enable_auto_rename", True),
+        ("issue_pad_width", "none"),
+        ("issue_pad_width", "4"),
+        ("custom_move_pattern", "{publisher}/{series_name}"),
+        ("smart_rename_preview_enabled", False),
+        ("smart_rename_recursive", False),
+        ("smart_rename_exclude_terms", "Annual"),
+        ("rename_clean_spaces_enabled", True),
+        ("rename_clean_spaces_mode", "remove"),
+        ("rename_clean_spaces_replacement", "-"),
+        ("rename_char_replacements", {":": " -", "&": "and"}),
+        ("trash_dir", "/cache/bin"),
+        ("date_check_mode", "enforce"),
+        ("date_check_tolerance_years", 0),
+        ("ignored_terms", "Annual,Special"),
+        ("ignored_files", "cover.jpg"),
+        ("custom_headers", '{"X-Test": "1"}'),
+        ("flaresolverr_enabled", False),
+        ("download_allow_private_hosts", True),
+        ("publication_types", "annual"),
+        ("variant_types", "tpb,omnibus"),
+        ("oneshot_folders", "specials"),
+        ("opds_mark_read", False),
+        ("operation_timeout", 600),
+        ("large_file_threshold", 250),
+        ("enable_debug_logging", True),
+        ("enable_debug_logging", False),
+    ])
+    def test_round_trips(self, client, key, value):
+        data = client.post(SETTINGS_URL, json={key: value}).get_json()
+        assert data["success"] is True, data
+        assert data["settings"][key] == value
+        assert client.get(SETTINGS_URL).get_json()["settings"][key] == value
+
+    @pytest.mark.parametrize("key, value", [
+        ("cleanup_interval_hours", 0),
+        ("operation_timeout", -1),
+        ("large_file_threshold", 0),
+        ("pdf_image_format", "png"),
+        ("issue_pad_width", "5"),
+        ("date_check_mode", "sometimes"),
+        ("date_check_tolerance_years", -1),
+        ("rename_clean_spaces_mode", "collapse"),
+        ("rename_clean_spaces_replacement", "/"),
+        ("rename_char_replacements", {":": "?"}),
+        ("rename_char_replacements", {":": "123456789"}),
+        ("rename_char_replacements", {":": 1}),
+        ("rename_char_replacements", "x"),
+        ("hidden_directories", ["@eaDir"]),
+    ])
+    def test_out_of_range_is_refused(self, client, key, value):
+        resp = client.post(SETTINGS_URL, json={key: value})
+        assert resp.status_code == 400
+        assert key in resp.get_json()["error"]
+
+    def test_text_lists_are_saved_trimmed_to_one_line(self, client):
+        from core.settings import get_setting
+
+        client.post(SETTINGS_URL, json={"skipped_files": "  .xml,.txt\n"})
+        assert get_setting("SKIPPED_FILES") == ".xml,.txt"
+
+    def test_hidden_directories_are_stored_as_a_list_and_applied(self, client):
+        from core.database import get_user_preference
+
+        with patch("helpers.reload_hidden_directories") as reload:
+            client.post(SETTINGS_URL, json={"hidden_directories": "@eaDir, #recycle ,"})
+        assert get_user_preference("hidden_directories") == ["@eaDir", "#recycle"]
+        reload.assert_called_once()
+
+    def test_debug_logging_relevels_the_app_logger_now(self, client):
+        import logging
+        from core.app_logging import app_logger
+
+        before = app_logger.level
+        try:
+            client.post(SETTINGS_URL, json={"enable_debug_logging": True})
+            assert app_logger.level == logging.DEBUG
+            client.post(SETTINGS_URL, json={"enable_debug_logging": False})
+            assert app_logger.level == logging.INFO
+        finally:
+            app_logger.setLevel(before)
+
+    def test_smart_rename_reaches_the_app_config_mirror(self, app, client):
+        client.post(SETTINGS_URL, json={"smart_rename_exclude_terms": "Annual,Giant-Size",
+                                        "smart_rename_recursive": False})
+        assert app.config["SMART_RENAME_EXCLUDE_TERMS"] == "Annual,Giant-Size"
+        assert app.config["SMART_RENAME_RECURSIVE"] is False
+
+    def test_a_section_save_leaves_every_other_section_alone(self, client):
+        """The old tab-wide saves reset what a body left out."""
+        from core.settings import get_setting
+
+        client.post(SETTINGS_URL, json={"move_directory": True, "operation_timeout": 900})
+        client.post(SETTINGS_URL, json={"trash_dir": "/cache/elsewhere"})
+        assert get_setting("MOVE_DIRECTORY") is True
+        assert get_setting("OPERATION_TIMEOUT") == 900
+
+
 class TestStatusApi:
     def test_lists_sections_in_canonical_order(self, client):
         from core.setup_status import SECTIONS

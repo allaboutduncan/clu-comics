@@ -154,18 +154,12 @@ def test_switch_is_rendered(config_html):
     assert "{% if autoMetadataOnMove %}checked{% endif %}" in config_html
 
 
-def test_switch_is_collected_into_the_save_payload(config_html):
-    payload = config_html.split("async function saveFileProcessingSettings()")[1]
-    payload = payload.split("fetch(")[0]
-    assert "autoMetadataOnMove" in payload
+def test_switch_is_saved_by_the_metadata_rules_section(config_html):
+    from tests.unit.settings_page_wiring import assert_saved_by_section
 
-
-def test_switch_defaults_to_on_in_the_payload(config_html):
-    """A missing element must not read as "off" and disable the feature."""
-    payload = config_html.split("async function saveFileProcessingSettings()")[1]
-    payload = payload.split("fetch(")[0]
-    line = [ln for ln in payload.splitlines() if "autoMetadataOnMove" in ln][0]
-    assert "?? true" in line
+    assert_saved_by_section(config_html, "autoMetadataOnMove", "auto_metadata_on_move", "metadata-rules")
+    # tests/routes/test_setup_wizard.py::test_saves_auto_metadata_on_move pins
+    # that the key writes the preference the gate reads.
 
 
 def test_endpoint_persists_the_preference(save_handler):
@@ -176,13 +170,6 @@ def test_endpoint_persists_the_preference(save_handler):
 def test_endpoint_defaults_to_true(save_handler):
     line = [ln for ln in save_handler.splitlines() if "autoMetadataOnMove" in ln][0]
     assert "True" in line
-
-
-def test_switch_lives_on_the_file_processing_tab(config_html):
-    """The input must sit inside the tab whose Save button posts it."""
-    tab = config_html.split('id="file-processing" role="tabpanel"')[1]
-    tab = tab.split('role="tabpanel"')[0]
-    assert 'id="autoMetadataOnMove"' in tab
 
 
 def test_config_page_renders_the_current_value(app_py):

@@ -1,14 +1,18 @@
 {#
-  A settings tab's one Save: last in the tab, sticky at the bottom of the
-  window (.clu-settings-save in config.html). `handler` is the name of the
-  tab's save function, which passes `button_id` to runTabSave for its spinner.
-  Called with {% call %}, the caller's buttons follow Save in the bar.
+  A settings section's one Save: last in the section, sticky at the bottom of
+  the window (.clu-settings-save in config.html). `handler` is the name of the
+  section's save function, which passes `button_id` to runTabSave for its
+  spinner. With `section`, the handler is called with that section's id
+  (saveSettingsSection('naming')). Called with {% call %}, the caller's
+  buttons follow Save in the bar.
 #}
-{% macro settings_save_bar(button_id, handler) %}
+{% macro settings_save_bar(button_id, handler, section=none) %}
 <div class="clu-settings-save">
-    <button type="button" class="btn btn-primary" id="{{ button_id }}" onclick="{{ handler }}()">
+    <button type="button" class="btn btn-primary" id="{{ button_id }}"
+        onclick="{{ handler }}({% if section %}'{{ section }}'{% endif %})">
         <i class="bi bi-floppy me-2" aria-hidden="true"></i>Save
     </button>
     {%- if caller is defined %}{{ caller() }}{% endif %}
+    <span class="small text-muted clu-settings-unsaved d-none" role="status">Unsaved changes</span>
 </div>
 {% endmacro %}

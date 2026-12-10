@@ -1,6 +1,6 @@
-"""The Search Variant Settings fields are saved by the Download & API tab.
+"""The Search Variant Settings fields are saved by the Search Variants section.
 
-Publication Types, Variant Types and One-Shot Folders sit on that tab, but its
+Publication Types, Variant Types and One-Shot Folders once sat on a tab whose
 Save button never sent them, so every edit was silently dropped. They still
 live in user_preferences, where the scorer and bulk metadata read them.
 
@@ -18,12 +18,11 @@ FIELDS = [
     ("variantTypes", "VARIANT_TYPES"),
     ("oneshotFolders", "ONESHOT_FOLDERS"),
 ]
-
-
-@pytest.fixture(scope="module")
-def payload():
-    html = (ROOT / "templates" / "config.html").read_text(encoding="utf-8")
-    return html.split("async function saveDownloadApiSettings()")[1].split("fetch(")[0]
+PAGE_KEYS = {
+    "publicationTypes": "publication_types",
+    "variantTypes": "variant_types",
+    "oneshotFolders": "oneshot_folders",
+}
 
 
 @pytest.fixture(scope="module")
@@ -33,11 +32,26 @@ def save_handler():
 
 
 @pytest.mark.parametrize("field,key", FIELDS)
-def test_field_is_sent_with_the_tab(payload, field, key):
-    line = [ln for ln in payload.splitlines() if f"{field}:" in ln][0]
-    assert f"getElementById('{field}')?.value" in line
-    # No `|| ''`: a missing element must be left out, not sent as a blank list.
-    assert "||" not in line and "??" not in line
+def test_field_is_saved_by_its_section(field, key):
+    from tests.unit.settings_page_wiring import assert_saved_by_section, config_html
+
+    assert_saved_by_section(config_html(), field, PAGE_KEYS[field], "search-variants")
+
+
+@pytest.mark.parametrize("field,key", FIELDS)
+def test_partial_save_writes_the_setting_the_scorer_reads(field, key, tmp_path):
+    from unittest.mock import patch
+
+    import core.settings as cs
+    from core.setup_settings import save_wizard_settings
+
+    with patch("core.database.get_db_path", return_value=str(tmp_path / "t.db")):
+        from core.database import init_db
+        init_db()
+        cs.invalidate()
+        assert save_wizard_settings({PAGE_KEYS[field]: " annual,tpb "})
+        assert cs.get_setting(key) == "annual,tpb"
+        cs.invalidate()
 
 
 @pytest.mark.parametrize("field,key", FIELDS)
