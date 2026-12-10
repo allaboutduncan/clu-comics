@@ -40,7 +40,8 @@ Things that look arbitrary and are not:
   (``CHEAP_CHECK_INTERVAL``), though the batch runs every time. A manual run does
   both.
 - **Duplicates are derived, never stored.** "Exact" is two ``file_health`` rows
-  with one hash whose files are still indexed; "likely" is the same tagged
+  with one hash whose files are still indexed, or with one page signature
+  (the same pages in different packaging); "likely" is the same tagged
   series+issue(+year+publisher), or a same-folder name that differs only by a
   copy marker. A likely group is never acted on automatically, and nothing here
   deletes: ``resolve_group`` is the only mover and it is user-driven.
@@ -1657,7 +1658,12 @@ def _load_group_evidence(paths, health):
 
 
 def _derive_duplicates():
-    """Every group, dismissed or not, as ``{exact: [...], likely: [...]}``. Raises."""
+    """Every group, dismissed or not, as ``{exact: [...], likely: [...]}``. Raises.
+
+    ``exact`` holds the groups that are certainly one comic: identical files
+    (``kind: "exact"``) and identical pages in different packaging
+    (``kind: "pages"``).
+    """
     from core.database import db_conn
 
     with db_conn() as conn:
@@ -1739,7 +1745,7 @@ def _derive_duplicates():
         else:
             sizes = [m["size"] or 0 for m in members]
             wasted = max(0, sum(sizes) - (members[keep_idx]["size"] or 0))
-        out[kind].append({
+        out["likely" if kind == "likely" else "exact"].append({
             "id": _sha(group_key)[:16],
             "key": group_key,
             "kind": kind,
@@ -1810,6 +1816,29 @@ def _derive_duplicates():
     for reason, group_key, paths in likely:
         emit("likely", reason, group_key, paths, evidence_by_path)
 
+    # Same pages, different packaging: every page image is identical, the
+    # bytes of the file are not. Writing a ComicInfo.xml rewrites the archive,
+    # so a tagged copy and an untagged one never share a content hash, and
+    # with different names or tags no tier above pairs them either. It runs
+    # last and stands down for a set an earlier tier already lists (the same
+    # set, or a larger one), so a tag or name group keeps its key and with it
+    # any dismissal; that group reads "verified" instead.
+    claimed_by_path = {}
+    for claimed in claimed_sets:
+        for p in claimed:
+            claimed_by_path.setdefault(p, []).append(claimed)
+    by_sig = {}
+    for path, h in health.items():
+        if path in by_path and h["status"] == "ok" and h["page_sig"]:
+            by_sig.setdefault(h["page_sig"], []).append(path)
+    for sig, paths in by_sig.items():
+        if len(paths) < 2:
+            continue
+        members = frozenset(paths)
+        if any(members <= claimed for claimed in claimed_by_path.get(paths[0], ())):
+            continue
+        emit("pages", "Identical pages, packaged differently", f"pages:{sig}", paths)
+
     # Path as the tie-break, so paging through the list is stable. Groups the
     # content says are different comics go last: they are the least urgent.
     out["exact"].sort(key=lambda g: (-g["wasted_bytes"], g["members"][0]["path"]))
@@ -1872,6 +1901,11 @@ def duplicate_counts():
 def count_duplicates():
     """``(exact, likely)``: the groups that count as duplicates."""
     return duplicate_counts()[:2]
+
+
+def count_page_groups():
+    """How many of the exact groups are "same pages, different packaging"."""
+    return sum(1 for g in find_duplicates()["exact"] if g["kind"] == "pages")
 
 
 def _find_group(group_id, strict=False):
@@ -2215,6 +2249,8 @@ def get_summary(live=False):
         "duplicates": {
             "exact": exact, "likely": likely,
             "different": state.get("dup_different_groups", 0),
+            # Part of "exact": identical pages in different packaging.
+            "pages": state.get("dup_pages_groups", 0),
         },
         "comicinfo": state.get("comicinfo"),
         "score": score,
@@ -2323,6 +2359,7 @@ def _run_scan(op_id, run_cheap, batch, time_budget):
         state["dup_exact_groups"] = exact
         state["dup_likely_groups"] = likely
         state["dup_different_groups"] = different
+        state["dup_pages_groups"] = count_page_groups()
         state["coverage"] = coverage()
         state["last_run_at"] = now
         save_state(state)

@@ -163,6 +163,9 @@ def duplicates_page():
 def api_duplicates():
     """One page of duplicate groups: exact first, then likely.
 
+    ``exact`` carries both certain kinds: identical files (``kind: "exact"``)
+    and identical pages in different packaging (``kind: "pages"``).
+
     ``offset``/``limit`` page through the whole list, so no group is out of
     reach however many there are. A failed read is a 500, never an empty
     list: an empty list has to mean "there are no duplicates".
@@ -196,12 +199,13 @@ def api_duplicates():
     next_offset = offset + len(page)
     return jsonify({
         "success": True,
-        "exact": [g for g in page if g["kind"] == "exact"],
+        "exact": [g for g in page if g["kind"] != "likely"],
         "likely": [g for g in page if g["kind"] == "likely"],
         "total_groups": total,
         "total_exact": len(found["exact"]),
         "total_likely": len(found["likely"]) - different,
         "total_different": different,
+        "total_pages": sum(1 for g in found["exact"] if g["kind"] == "pages"),
         "offset": offset,
         "next_offset": next_offset if next_offset < total else None,
         "truncated": next_offset < total,

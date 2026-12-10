@@ -473,6 +473,22 @@ Things that look arbitrary and are not:
   dismissals made before the evidence existed still apply. The cut-offs are
   Metron's matching figures, provisional until calibrated with
   `tools/duplicate_evidence.py`. Nothing acts on a verdict by itself.
+- **"Same pages" is the third tier, and it is filed with the exact groups**
+  (#837). `kind: "pages"`, key `pages:{page_sig}`: trusted, passing rows that
+  share a page signature. A tagged copy and an untagged one never share a
+  content hash (writing ComicInfo.xml rewrites the archive), and with different
+  names or tags neither likely tier pairs them. The groups live in the
+  `exact` list of `_derive_duplicates` (and of the route), so the score, the
+  wasted total, dismissal and resolve treat them as exact; only `kind` and the
+  badge differ, and anything that means "identical bytes" must test
+  `kind == "exact"`, anything that means "certain" must test
+  `kind != "likely"`. The tier is emitted **last** and stands down when its
+  member set is equal to or inside a set an earlier tier claimed: a tag or
+  name group whose copies share a signature keeps its key, and so its
+  dismissal, and reads Verified. A file with no page evidence (CBR, PDF, not
+  scanned, an archive of empty entries) is never in one. Finding a *superset*
+  across unrelated names is not done: it needs an index over every page CRC.
+  `count_page_groups` is stored as `dup_pages_groups` for the summary only.
 - **The keeper order is undamaged, superset, tagged, cbz, larger, newer**
   (`_keeper_scores`), and `keep_reason` is the first rule that separates the
   keeper from the runner-up. "Superset" is claimed only when every member has

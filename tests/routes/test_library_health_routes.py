@@ -223,6 +223,20 @@ class TestDuplicates:
         assert data["total_groups"] == 2 and data["truncated"] is False
         assert data["wasted_bytes"] == 10  # only exact duplicates count as reclaimable
 
+    def test_same_pages_groups_are_listed_with_the_exact_ones(self, client):
+        """Identical pages in different packaging are as certain as exact (#837)."""
+        pages = dict(_group("p1", "exact"), kind="pages", key="pages:abc")
+        found = {"exact": [_group(), pages], "likely": [_group("def456", "likely")]}
+        with patch("core.library_health.find_duplicates", return_value=found):
+            data = client.get("/api/problem-files/duplicates").get_json()
+        assert [g["kind"] for g in data["exact"]] == ["exact", "pages"]
+        assert data["total_exact"] == 2 and data["total_pages"] == 1
+        assert data["wasted_bytes"] == 20
+        src = open("static/js/library_duplicates.js", encoding="utf-8").read()
+        assert "'Same pages'" in src
+        # Reclaimable space follows "certain", not "identical bytes".
+        assert "if (g.kind !== 'likely') totals.wasted" in src
+
     def test_different_cover_groups_are_counted_apart(self, client):
         """Listed for review, but not a likely duplicate (#837)."""
         different = dict(_group("d1", "likely"), verification="different_covers",

@@ -1960,3 +1960,96 @@ class TestLikelyGroupsAreVerified:
         g = lh.find_duplicates()["exact"][0]
         assert g["verification"] is None and g["evidence"] is None
         assert g["keep_suggestion"] == a and g["keep_reason"] == "It has ComicInfo tags"
+
+
+class TestSamePagesTier:
+    """Identical pages in different packaging: certain, though the bytes differ (#837)."""
+
+    def _tagged_and_untagged(self, store, library):
+        # Different names and no shared tags: neither likely tier pairs them.
+        a = _comic(str(library / "a" / "Batman 001 (2016).cbz"), [1, 2, 3],
+                   extra={"ComicInfo.xml": b"<ComicInfo/>"})
+        b = _comic(str(library / "b" / "bm-01-scan.cbz"), [1, 2, 3])
+        _index(store, a, has_comicinfo=1, **_TAG)
+        _index(store, b)
+        return a, b
+
+    def test_a_tagged_and_an_untagged_copy_are_grouped(self, store, library):
+        a, b = self._tagged_and_untagged(store, library)
+        assert lh.find_duplicates() == {"exact": [], "likely": []}  # no evidence yet
+        lh.run_batch(50, 90)
+        found = lh.find_duplicates()
+        assert found["likely"] == []
+        (g,) = found["exact"]
+        assert g["kind"] == "pages" and g["key"].startswith("pages:")
+        assert {m["path"] for m in g["members"]} == {a, b}
+        assert g["keep_suggestion"] == a and g["keep_reason"] == "It has ComicInfo tags"
+        assert g["wasted_bytes"] == os.path.getsize(b)
+        # Counted with the exact groups, and reported on its own as well.
+        assert lh.duplicate_counts() == (1, 0, 0)
+        assert lh.count_page_groups() == 1
+
+    def test_it_stands_down_for_a_group_an_earlier_tier_lists(self, store, library):
+        # A tag group with identical pages keeps its key (and any dismissal).
+        _tagged_pair(store, library, [1, 2, 3], [1, 2, 3],
+                     kw_b={"extra": {"ComicInfo.xml": b"<ComicInfo/>"}})
+        lh.run_batch(50, 90)
+        found = lh.find_duplicates()
+        assert found["exact"] == []
+        (g,) = found["likely"]
+        assert g["key"].startswith("tag:") and g["verification"] == "verified"
+
+    def test_identical_files_stay_one_exact_group(self, store, library):
+        a = _comic(str(library / "a" / "One.cbz"), [1, 2])
+        b = _comic(str(library / "b" / "Other.cbz"), [1, 2])
+        _index(store, a)
+        _index(store, b)
+        lh.run_batch(50, 90)
+        (g,) = lh.find_duplicates()["exact"]
+        assert g["kind"] == "exact"
+        assert lh.count_page_groups() == 0
+
+    def test_a_third_copy_widens_the_group_past_the_earlier_tier(self, store, library):
+        _tagged_pair(store, library, [1, 2, 3], [1, 2, 3],
+                     kw_b={"extra": {"ComicInfo.xml": b"<ComicInfo/>"}})
+        c = _comic(str(library / "c" / "unsorted.cbz"), [1, 2, 3],
+                   extra={"note.txt": b"repacked"})
+        _index(store, c)
+        lh.run_batch(50, 90)
+        found = lh.find_duplicates()
+        (pages,) = found["exact"]
+        assert pages["kind"] == "pages" and len(pages["members"]) == 3
+        assert len(found["likely"]) == 1
+
+    def test_different_pages_and_unscanned_formats_are_left_alone(self, store, library):
+        a = _comic(str(library / "a" / "One.cbz"), [1, 2, 3])
+        b = _comic(str(library / "b" / "Two.cbz"), [1, 2, 4])
+        _index(store, a)
+        _index(store, b)
+        for name in ("x.cbr", "y.cbr"):
+            p = library / name
+            p.write_bytes(name.encode())
+            _index(store, str(p))
+        lh.run_batch(50, 90)
+        assert lh.find_duplicates() == {"exact": [], "likely": []}
+
+    def test_a_rewritten_copy_leaves_the_group(self, store, library):
+        a, b = self._tagged_and_untagged(store, library)
+        lh.run_batch(50, 90)
+        assert len(lh.find_duplicates()["exact"]) == 1
+        # The index sees a new size: the stored evidence is no longer trusted.
+        store.execute("UPDATE file_index SET size = size + 1 WHERE path = ?", (b,))
+        store.commit()
+        assert lh.find_duplicates()["exact"] == []
+
+    def test_dismiss_resolve_and_rename(self, store, library):
+        a, b = self._tagged_and_untagged(store, library)
+        lh.run_batch(50, 90)
+        g = lh.find_duplicates()["exact"][0]
+        # Rename is for likely groups: no name makes identical pages differ.
+        assert "error" in lh.validate_member_rename(g["id"], b, "other.cbz")
+        assert lh.dismiss_group(g["id"], dismissed=True)["success"]
+        assert lh.find_duplicates()["exact"] == []
+        assert lh.duplicate_counts() == (0, 0, 0)
+        assert lh.dismiss_group(g["id"], dismissed=False)["success"]
+        assert len(lh.find_duplicates()["exact"]) == 1

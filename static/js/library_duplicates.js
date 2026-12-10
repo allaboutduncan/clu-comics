@@ -107,6 +107,14 @@
             '<i class="bi ' + (pair ? 'bi-layout-split' : 'bi-info-circle') + '"></i></button>';
     }
 
+    // "Same pages": every page image is identical, the files are not (one
+    // copy is tagged, or was repacked). As certain as an exact group.
+    function tierBadge(g) {
+        var label = g.kind === 'exact' ? 'Exact' : (g.kind === 'pages' ? 'Same pages' : 'Likely');
+        var cls = g.kind === 'likely' ? 'bg-warning text-dark' : 'bg-danger';
+        return '<span class="badge ' + cls + ' me-2">' + label + '</span>';
+    }
+
     function renderGroup(g, gi) {
         var pair = g.members.length === 2;
         var rows = g.members.map(function (m, mi) {
@@ -142,8 +150,7 @@
 
         return '<div class="card mb-3" id="dup-card-' + gi + '">' +
             '<div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">' +
-                '<span><span class="badge ' + (g.kind === 'exact' ? 'bg-danger' : 'bg-warning text-dark') + ' me-2">' +
-                    (g.kind === 'exact' ? 'Exact' : 'Likely') + '</span>' +
+                '<span>' + tierBadge(g) +
                     verificationBadge(g) +
                     CLU.escapeHtml(g.reason) + dismissedBadge + '</span>' +
                 (isDifferent(g) ? '' :
@@ -192,7 +199,7 @@
         summary.className = 'alert alert-secondary py-2 small';
         summary.textContent = totals.total
             ? (totals.total + ' groups' + (more ? ' (showing ' + shown + ')' : '') +
-               ' · ' + formatSize(totals.wasted) + ' in exact duplicates' +
+               ' · ' + formatSize(totals.wasted) + ' in exact and same-pages duplicates' +
                (totals.different ? ' · ' + totals.different + ' with different covers' : ''))
             : 'No duplicates found among the files the health scan has checked so far.';
         var moreBtn = document.getElementById('dup-more');
@@ -241,7 +248,7 @@
         if (!g.removed) {
             g.removed = true;
             totals.total = Math.max(0, totals.total - 1);
-            if (g.kind === 'exact') totals.wasted = Math.max(0, totals.wasted - Number(g.wasted_bytes || 0));
+            if (g.kind !== 'likely') totals.wasted = Math.max(0, totals.wasted - Number(g.wasted_bytes || 0));
             if (isDifferent(g)) totals.different = Math.max(0, totals.different - 1);
         }
         var el = cardEl(gi);
