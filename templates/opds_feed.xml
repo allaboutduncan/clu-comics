@@ -56,7 +56,7 @@
     {% endif %}
 
     {% if entry.type == 'navigation' %}
-    <link rel="subsection" href="{{ entry.href }}" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+    <link rel="subsection" href="{{ entry.href }}" type="application/atom+xml;profile=opds-catalog;kind={{ entry.link_kind or 'navigation' }}"/>
     {% else %}
     {% if entry.download_url %}
     <link rel="http://opds-spec.org/acquisition" href="{{ entry.download_url }}" type="{{ entry.mime_type }}"{% if entry.size %} length="{{ entry.size }}"{% endif %}/>

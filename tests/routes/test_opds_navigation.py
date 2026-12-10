@@ -86,6 +86,7 @@ class TestRoot:
             "Series": "/opds/series",
             "Folders": "/opds/browse",
             "Want to Read": "/opds/to-read",
+            "Reading Lists": "/opds/reading-lists",
             "On the Stack": "/opds/on-the-stack",
         }
 
