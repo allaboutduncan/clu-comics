@@ -11750,6 +11750,31 @@ def get_reading_list_stack_items(limit=10, user_id=None):
         conn.close()
 
 
+def get_stack_items(limit=10):
+    """On the Stack: the next unread issue of each subscribed series and of
+    each bookmarked reading list, as one list.
+
+    Two sources, one section. Each is already limited and sorted; they are
+    merged here so every surface (the dashboard, the full-page view, the OPDS
+    feed) shows the same stack. A bookmarked list and a subscribed series can
+    point at the same next issue: it is shown once, keeping whichever source
+    sorts higher. For the current user; the caller applies their folder grants.
+    """
+    items = get_on_the_stack_items(limit=limit)
+    items += get_reading_list_stack_items(limit=limit)
+    items.sort(
+        key=lambda x: x.get("last_read_at") or x.get("added_at") or "",
+        reverse=True,
+    )
+    deduped, seen = [], set()
+    for item in items:
+        if item["file_path"] in seen:
+            continue
+        seen.add(item["file_path"])
+        deduped.append(item)
+    return deduped[:limit]
+
+
 def set_series_subscription(series_id, enabled):
     """Set the On the Stack subscription status for a series."""
     try:

@@ -88,6 +88,16 @@ Things that look arbitrary and are not:
   `COALESCE`: a dict that does not name a Summary says nothing about the one a
   merge kept in the archive. It is rendered as `<summary type="text">`, escaped
   by the template; never mark it safe.
+- **On the Stack is `core.database.get_stack_items`**, the one merge of the
+  two sources (subscribed series, bookmarked reading lists), de-duplicated by
+  file and sorted most recently read first. `app.api_on_the_stack`, the test
+  app's stand-in for it and `/opds/on-the-stack` all call it; the merge used to
+  live in `app.py` with a hand-kept copy in `tests/routes/conftest.py`. Callers
+  apply the user's folder grants themselves, on `file_path`. The feed is capped
+  at `STACK_LIMIT`, like the web's full-page view.
+- **`/opds/to-read` is the Want to Read list** (issues and folders the user
+  marked), and is titled that way. It does not list bookmarked reading lists;
+  their next unread issue is on the stack.
 - **The to-read feed applies folder grants.** A list can name something the
   user has since lost access to, and its name is not shown either. A library
   grant with no folder picks grants nothing.
@@ -120,7 +130,7 @@ API's cover sorted differently from the reader.
   Changing it would change covers already cached on every install; leave it.
 
 Tests: `tests/routes/test_opds_streaming.py`, `tests/routes/test_opds_search.py`,
-`tests/routes/test_opds_navigation.py`, `TestSummaryColumn` in
+`tests/routes/test_opds_navigation.py`, `tests/routes/test_opds_user_lists.py`, `TestSummaryColumn` in
 `tests/integration/test_database_file_index.py`, `tests/unit/test_comic_pages.py`,
 `tests/routes/test_reader_page_routes.py`, `TestPages` in
 `tests/routes/test_api_v1.py`.
