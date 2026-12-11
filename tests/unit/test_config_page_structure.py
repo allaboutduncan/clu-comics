@@ -1,7 +1,8 @@
-"""App Settings (/config): layout, headings, labels and the remembered tab.
+"""App Settings (/config): layout, headings, labels and the remembered section.
 
-The page is one template of nine tabs and ~35 sections, so these are asserted
-against its source rather than by rendering every tab.
+The page is a sidebar (``partials/settings_nav.html``) and one template of
+twenty ``<section class="clu-settings-section">``s, one shown at a time, so
+these are asserted against its source rather than by rendering every section.
 
 - Sections are ``clu-settings-panel``, never a nested ``.container``: an inner
   container stops at 1320px, so on a Wide page the header and tabs stretched
@@ -10,17 +11,17 @@ against its source rather than by rendering every tab.
   sub-sections ``h3``, keeping their old look through a size class. They were
   ``h4``/``h5``/``h6`` straight under the ``h1``, so a screen reader's heading
   list started three levels deep.
-- The open tab is written to the URL hash, so a reload comes back to it.
-- Every tab that holds settings ends with one sticky Save bar
-  (``clu-settings-save``) and has no other Save. Personalization used to have
-  five, Komga one inline, and the rest a centred "Save X Settings" button
-  wherever the tab ended. Metadata Providers is the exception: its credentials
-  and library provider orders are records, each saved in place, so a tab Save
-  there would read as saving them too. Its series.json choice keeps an inline
-  Save beside the select.
+- The open section is written to the URL hash, so a reload comes back to it,
+  and the old tabs' hashes still land on the section that took their settings.
+- Every section that holds settings ends with one sticky Save bar
+  (``clu-settings-save``) and has no other Save, and that Save sends only its
+  own section: plain settings through ``/api/setup/settings``, the Guided
+  Setup's partial save. Sections of records (Libraries, Metadata Providers,
+  Clients and Indexers, Database, Single Sign-On) have no bar: each record is
+  saved in place, so a section Save there would read as saving them too.
 - The bar is one macro (``partials/settings_save_bar.html``), not five copies.
-- A tab Save sends only what it must. Personalization is five sections with
-  five endpoints, sent only when their form changed: saving a site default
+- A Save sends only what it must. The site defaults and recommendations are
+  five forms with five endpoints, sent only when their form changed: saving a site default
   for the theme, page width or dashboard also clears the owner's own choice.
   Komga's save switches sync on and reschedules it, so it too goes only when
   changed.
@@ -62,11 +63,42 @@ def test_settings_panels_have_no_width_or_shadow_of_their_own(config_html):
     assert "shadow" not in rule
 
 
-def test_tabs_scroll_instead_of_wrapping(config_html):
-    tabs = re.search(r'<ul[^>]*id="configTabs"[^>]*>', config_html).group(0)
-    assert "clu-settings-tabs" in tabs
-    assert "clu-filter-scroll" in tabs  # edge fade + active tab kept in view
-    assert "clu-filter-scroll-always" in tabs  # the tabs overflow a tablet too
+@pytest.fixture(scope="module")
+def settings_nav():
+    return (ROOT / "templates" / "partials" / "settings_nav.html").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def page_js():
+    return (ROOT / "static" / "js" / "settings-page.js").read_text(encoding="utf-8")
+
+
+def _section_ids(config_html):
+    return re.findall(r'<section class="clu-settings-section" id="([a-z-]+)"', config_html)
+
+
+def test_sidebar_lists_every_section_once(config_html, settings_nav):
+    ids = _section_ids(config_html)
+    assert len(ids) == len(set(ids)) == 20
+    nav_ids = re.findall(r"\('([a-z-]+)', '[^']+', 'bi-[a-z0-9-]+'\)", settings_nav)
+    assert sorted(nav_ids) == sorted(ids)
+    assert "{% include 'partials/settings_nav.html' %}" in config_html
+    # Only the first section is shown before the script picks one.
+    opening = re.findall(r'<section class="clu-settings-section"[^>]*>', config_html)
+    assert " hidden" not in opening[0]
+    assert all(tag.endswith(" hidden>") for tag in opening[1:])
+
+
+def test_sidebar_links_the_settings_pages_that_live_elsewhere(settings_nav):
+    for endpoint in ("@schedules_page", "@users_page", "@logs.logs_page"):
+        assert f"('{endpoint}'," in settings_nav
+    assert "url_for(target[1:])" in settings_nav
+
+
+def test_sidebar_search_is_labelled_and_reports_matches(settings_nav, page_js):
+    assert '<label for="settingsSearch" class="visually-hidden">Search settings</label>' in settings_nav
+    assert 'id="settingsSearchStatus" role="status"' in settings_nav
+    assert "function applySearch(query)" in page_js
 
 
 def test_tabs_reuse_the_shared_scroller_rules(config_html):
@@ -89,10 +121,31 @@ def test_wanted_simulation_numbers_are_not_headings(config_html):
         assert f'<div class="h4 mb-0" id="gcWantedSim{stat}">' in config_html
 
 
-def test_open_tab_is_kept_in_the_url(config_html):
-    assert "shown.bs.tab" in config_html
-    assert "history.replaceState" in config_html
-    assert "addEventListener('hashchange', showTabFromHash)" in config_html
+def test_open_section_is_kept_in_the_url(page_js):
+    assert "history.replaceState" in page_js
+    assert "window.addEventListener('hashchange', () => show(sectionFromHash()))" in page_js
+    assert "js/settings-page.js" in (ROOT / "templates" / "config.html").read_text(encoding="utf-8")
+
+
+def test_old_tab_hashes_land_on_their_section(page_js, config_html):
+    aliases = dict(re.findall(r"'([a-z-]+)': '([a-z-]+)'", page_js.split("const OLD_HASHES = {")[1].split("};")[0]))
+    assert aliases == {"download-api": "direct-downloads", "system-perf": "performance",
+                       "personalization": "site-defaults"}
+    ids = set(_section_ids(config_html))
+    assert set(aliases.values()) <= ids
+    # The other old tabs kept their names.
+    assert {"libraries", "file-processing", "metadata-providers", "download-clients",
+            "database", "notifications"} <= ids
+
+
+def test_links_from_other_pages_name_a_section(config_html):
+    ids = set(_section_ids(config_html))
+    for path in (ROOT / "templates").rglob("*.html"):
+        for anchor in re.findall(r"config_page'\) \}\}#([a-z-]+)", path.read_text(encoding="utf-8")):
+            assert anchor in ids, (path.name, anchor)
+    from core.setup_status import SECTIONS
+    for _id, _label, _built, anchor in SECTIONS:
+        assert anchor is None or anchor in ids, anchor
 
 
 @pytest.mark.parametrize("label", [
@@ -107,10 +160,11 @@ def _kavita_js():
     return (ROOT / "static" / "js" / "kavita.js").read_text(encoding="utf-8")
 
 
-def test_kavita_panel_is_a_step_of_the_download_tab_save(config_html):
-    """Kavita has no Save of its own: it goes with the tab, after Komga."""
-    download = config_html.split("await runTabSave('saveDownloadApiBtn', [")[1].split("]);")[0]
-    assert "['Kavita', CLU.kavita.saveConfig]" in download
+def test_kavita_panel_is_a_step_of_the_reading_sync_save(config_html):
+    """Kavita has no Save of its own: it goes with Komga's section, after Komga."""
+    save = config_html.split("await runTabSave('saveReadingSyncBtn', [")[1].split("], '")[0]
+    assert "['Komga', saveKomgaConfig]" in save
+    assert "['Kavita', CLU.kavita.saveConfig]" in save
     assert "js/kavita.js" in config_html
     assert "CLU.kavita.initConfig()" in config_html
 
@@ -139,54 +193,73 @@ def test_dashboard_rows_wrap_and_checkboxes_are_labelled(dashboard_editor):
     assert "text-break" in dashboard_editor
 
 
-SETTINGS_TABS = {
-    "file-processing": "saveFileProcessingSettings",
-    "download-api": "saveDownloadApiSettings",
-    "system-perf": "saveSystemPerfSettings",
-    "notifications": "saveNotificationSettings",
-    "personalization": "savePersonalizationSettings",
+# Sections saved by saveSettingsSection: plain settings through /api/setup/settings.
+GENERIC_SECTIONS = ("metadata-rules", "missing-issues", "folder-monitoring", "file-processing",
+                    "naming", "trash", "direct-downloads", "search-variants", "api-opds",
+                    "performance", "logging")
+# Sections whose forms go to routes of their own.
+OWN_SAVE_SECTIONS = {
+    "reading-sync": ("saveReadingSyncBtn", "saveReadingSyncSettings"),
+    "notifications": ("saveNotificationsBtn", "saveNotificationSettings"),
+    "recommendations": ("saveRecommendationsBtn", "saveRecommendationSettings"),
+    "site-defaults": ("saveSiteDefaultsBtn", "saveSiteDefaultSettings"),
 }
-RECORD_TABS = ("libraries", "download-clients", "database", "metadata-providers")
+RECORD_SECTIONS = ("libraries", "download-clients", "database", "metadata-providers", "sso")
 
 
-def _tab(config_html, tab_id):
-    tab = config_html.split(f'id="{tab_id}" role="tabpanel"')[1]
-    return tab.split('role="tabpanel"')[0].split("<!-- Convert Library Confirmation Modal -->")[0]
+def _section(config_html, section_id):
+    return config_html.split(f'<section class="clu-settings-section" id="{section_id}"')[1].split("</section>")[0]
 
 
-@pytest.mark.parametrize("tab_id,handler", sorted(SETTINGS_TABS.items()))
-def test_each_settings_tab_has_one_save_bar(config_html, tab_id, handler):
-    tab = _tab(config_html, tab_id)
+def test_every_section_is_generic_own_save_or_records(config_html):
+    assert sorted(GENERIC_SECTIONS + tuple(OWN_SAVE_SECTIONS) + RECORD_SECTIONS) == sorted(_section_ids(config_html))
+
+
+def _assert_one_bar_last(section):
     # The bar is the settings_save_bar macro, used plain or with {% call %}.
-    bars = re.findall(r"settings_save_bar\('(\w+)', '(\w+)'\)", tab)
-    assert len(bars) == 1
-    button_id, bar_handler = bars[0]
-    assert bar_handler == handler
-    # The handler drives that button's spinner.
-    fn = config_html.split(f"async function {handler}()")[1].split("\n    }\n")[0]
-    assert f"runTabSave('{button_id}'" in fn
-    # Nothing follows the bar inside the tab, so it is the tab's last word.
-    tail = tab.split("settings_save_bar(")[1]
+    assert section.count("settings_save_bar(") == 1
+    # Nothing follows the bar inside the section, so it is the section's last word.
+    tail = section.split("settings_save_bar(")[1]
     assert "clu-settings-panel" not in tail
-    # No other Save button anywhere in the tab's markup.
-    assert "bi-floppy" not in tab
-    assert "clu-settings-save" not in tab  # only the macro builds the bar
+    # No other Save button anywhere in the section's markup.
+    assert "bi-floppy" not in section
+    assert "clu-settings-save" not in section  # only the macro builds the bar
+
+
+@pytest.mark.parametrize("section_id", GENERIC_SECTIONS)
+def test_generic_sections_have_one_save_bar_for_themselves(config_html, section_id):
+    section = _section(config_html, section_id)
+    _assert_one_bar_last(section)
+    assert (f"settings_save_bar('save-{section_id}-btn', 'saveSettingsSection', '{section_id}')"
+            in section)
+
+
+@pytest.mark.parametrize("section_id", sorted(OWN_SAVE_SECTIONS))
+def test_own_save_sections_have_one_save_bar(config_html, section_id):
+    button_id, handler = OWN_SAVE_SECTIONS[section_id]
+    section = _section(config_html, section_id)
+    _assert_one_bar_last(section)
+    assert f"settings_save_bar('{button_id}', '{handler}')" in section
+    # The handler drives that button's spinner.
+    fn = config_html.split(f"function {handler}()")[1].split("\n    }\n")[0]
+    assert f"'{button_id}'" in fn
 
 
 def test_save_bar_macro(config_html):
     macro = (ROOT / "templates" / "partials" / "settings_save_bar.html").read_text(encoding="utf-8")
     assert '<div class="clu-settings-save">' in macro
-    assert 'id="{{ button_id }}" onclick="{{ handler }}()"' in macro
+    assert 'id="{{ button_id }}"' in macro
+    assert "onclick=\"{{ handler }}({% if section %}'{{ section }}'{% endif %})\"" in macro
     assert macro.count("bi-floppy") == 1
     assert "if caller is defined %}{{ caller() }}{% endif %}" in macro
     assert "import settings_save_bar" in config_html
 
 
-@pytest.mark.parametrize("tab_id", RECORD_TABS)
-def test_tabs_of_records_have_no_save_bar(config_html, tab_id):
-    tab = _tab(config_html, tab_id)
-    assert "clu-settings-save" not in tab
-    assert "settings_save_bar" not in tab
+@pytest.mark.parametrize("section_id", RECORD_SECTIONS)
+def test_sections_of_records_have_no_save_bar(config_html, section_id):
+    section = _section(config_html, section_id)
+    assert "clu-settings-save" not in section
+    assert "settings_save_bar" not in section
 
 
 def test_save_bar_sticks_and_is_flat(config_html):
@@ -198,7 +271,7 @@ def test_save_bar_sticks_and_is_flat(config_html):
 
 
 def test_metadata_providers_series_json_saves_in_place(config_html):
-    tab = _tab(config_html, "metadata-providers")
+    tab = _section(config_html, "metadata-providers")
     panel = tab.split('id="seriesJsonProviderPref"')[1].split("</div>\n                </div>")[0]
     assert 'onclick="saveSeriesJsonProvider()"' in panel
     fn = config_html.split("async function saveSeriesJsonProvider()")[1].split("\n    }\n")[0]
@@ -206,7 +279,7 @@ def test_metadata_providers_series_json_saves_in_place(config_html):
 
 
 def _personalization_save(config_html):
-    return config_html.split("async function savePersonalizationSettings()")[1].split("\n    }\n")[0]
+    return config_html.split("async function savePersonalizationSettings(buttonId, keys, savedMessage)")[1].split("\n    }\n")[0]
 
 
 def _personalization_sections(config_html):
@@ -236,7 +309,11 @@ def test_personalization_sends_only_changed_sections(config_html):
     and layout when they only changed the recommendation model."""
     fn = _personalization_save(config_html)
     assert ".filter(c => c.json !== c.section.saved)" in fn
-    assert "runTabSave('savePersonalizationBtn', changed.map(" in fn
+    assert "runTabSave(buttonId, changed.map(" in fn
+    # Site Defaults and Recommendations each send only their own forms.
+    assert ("savePersonalizationSettings('saveSiteDefaultsBtn', ['theme', 'pageWidth', 'dashboard', 'thumbnails']"
+            in config_html)
+    assert "savePersonalizationSettings('saveRecommendationsBtn', ['recommendations']" in config_html
     # The snapshot is taken once the dashboard editor has rendered.
     assert ("CLU.initDashboardEditor('dashboardSectionsList');\n"
             "    snapshotPersonalization();") in config_html
@@ -260,8 +337,8 @@ def test_download_save_leaves_an_unconfigured_komga_alone(config_html):
     # Its payload says enabled: true, so a blank form must not be posted.
     assert "&& !komgaLoadedUrl) return null" in fn.split("postSettings(")[0]
     assert "komgaLoadedUrl = cfg.server_url" in config_html
-    download = config_html.split("async function saveDownloadApiSettings()")[1].split("\n    }\n")[0]
-    assert "saveKomgaConfig" in download
+    save = config_html.split("async function saveReadingSyncSettings()")[1].split("\n    }\n")[0]
+    assert "saveKomgaConfig" in save
 
 
 def test_download_save_leaves_an_unchanged_komga_alone(config_html):
@@ -287,10 +364,10 @@ def test_save_errors_do_not_parse_html_as_json(config_html):
     assert "includes('application/json')" in before_parse
 
 
-def test_tab_hash_scroll_reset_yields_to_the_reader(config_html):
-    fn = config_html.split("function keepTopOfPage()")[1].split("\n        }\n")[0]
-    assert fn.lstrip(" {\n").startswith("if (readerScrolled) return;")
-    assert "window.addEventListener('load', keepTopOfPage)" in config_html
+def test_hash_scroll_reset_yields_to_the_reader(page_js):
+    fn = page_js.split("window.addEventListener('load', () => {")[1].split("});")[0]
+    assert "if (readerScrolled || (nav && nav.type === 'reload') || !sectionFromHash()) return;" in fn
+    assert "if (!readerScrolled) window.scrollTo(0, 0)" in fn
 
 
 def test_sub_sections_inside_a_panel_are_h3(config_html):
@@ -321,7 +398,7 @@ def page_css():
 
 
 def test_settings_buttons_use_the_theme_safe_neutral(config_html, page_css):
-    assert '<div class="tab-content clu-neutral-buttons" id="configTabsContent">' in config_html
+    assert '<div class="clu-settings-content clu-neutral-buttons" id="settingsContent">' in config_html
     rule = page_css.split(".clu-neutral-buttons .btn-outline-secondary,")[1].split("}")[0]
     assert "--bs-btn-color: var(--bs-body-color)" in rule
     checked = page_css.split(".clu-neutral-buttons .btn-check:checked + .btn-outline-secondary,")[1].split("}")[0]

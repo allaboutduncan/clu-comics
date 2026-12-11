@@ -1,14 +1,13 @@
 """The date-check settings must survive the round trip from the Config page.
 
-The Config page does not post a form for these fields: the File Processing
-tab collects specific element ids into a JSON payload and posts it to
-/api/config/file-processing. A setting can therefore be rendered on the page,
-saved to config.ini by hand, and still be impossible to change from the UI --
-which is what happened to these two before this test existed.
+The Config page does not post a form for these fields: the Metadata Rules
+section sends its inputs tagged ``data-setting`` to /api/setup/settings. A
+setting can therefore be rendered on the page and still be impossible to
+change from the UI -- which is what happened to these two before this test
+existed.
 
-The tab is load-bearing here: the payload builder and the endpoint that reads
-it must be the *same* tab's pair, so moving a field between tabs without moving
-its save block leaves it silently unsaveable.
+The section is load-bearing here: an input moved to another section, or left
+untagged, still renders but is never sent by the Save beside it.
 
 These are source-level assertions on purpose. They pin the three places that
 must agree, without standing up a browser.
@@ -45,12 +44,23 @@ def test_input_exists_on_the_page(config_html, field):
     assert f'id="{field}"' in config_html
 
 
-@pytest.mark.parametrize("field", FIELDS)
-def test_field_is_collected_into_the_save_payload(config_html, field):
-    """Rendering the input is not enough -- saveSystemPerfSettings must send it."""
-    payload = config_html.split("async function saveFileProcessingSettings()")[1]
-    payload = payload.split("fetch(")[0]
-    assert field in payload, f"{field} is rendered but never sent to the server"
+@pytest.mark.parametrize("field,pref", zip(FIELDS, PREFS))
+def test_field_is_saved_by_the_metadata_rules_section(config_html, field, pref):
+    """Rendering the input is not enough -- the section's Save must send it."""
+    from tests.unit.settings_page_wiring import assert_saved_by_section
+
+    assert_saved_by_section(config_html, field, pref, "metadata-rules")
+
+
+def test_partial_save_accepts_exactly_the_ui_modes(config_html):
+    """The select's options and the partial save's allow-list must not drift."""
+    from core.setup_settings import validate_wizard_settings
+
+    select = config_html.split('id="dateCheckMode"')[1].split("</select>")[0]
+    for mode in re.findall(r'value="([a-z]+)"', select):
+        assert validate_wizard_settings({"date_check_mode": mode}) is None
+    assert validate_wizard_settings({"date_check_mode": "sometimes"})
+    assert validate_wizard_settings({"date_check_tolerance_years": -1})
 
 
 @pytest.mark.parametrize("field", FIELDS)
@@ -92,15 +102,3 @@ def test_mode_values_agree_between_ui_and_server(config_html, save_handler):
     allowed = save_handler.split('_date_mode in (')[1].split(')')[0]
     server_values = set(re.findall(r'"([a-z]+)"', allowed))
     assert server_values == ui_values
-
-
-def test_fields_live_on_the_file_processing_tab(config_html):
-    """The inputs must sit inside the tab whose Save button posts them.
-
-    They started life on System & Performance; a field left behind on the old
-    tab still renders, but its Save button no longer sends it.
-    """
-    tab = config_html.split('id="file-processing" role="tabpanel"')[1]
-    tab = tab.split('role="tabpanel"')[0]
-    for field in FIELDS:
-        assert f'id="{field}"' in tab, f"{field} is not on the File Processing tab"

@@ -6,7 +6,7 @@ is what turns the wizard into a health check.
 
 ``SECTIONS`` is the canonical order from readme/guided-setup.md. A section
 the wizard does not have a step for yet is listed with ``built: False`` and
-no status: the Summary links it to its Settings tab instead of guessing.
+no status: the Summary links it to its Settings section instead.of guessing.
 """
 
 from core.app_logging import app_logger
@@ -15,22 +15,22 @@ CONFIGURED = "configured"
 NEEDS_ATTENTION = "needs_attention"
 UNCONFIGURED = "unconfigured"
 
-# (id, label, built, Settings tab anchor or a page)
+# (id, label, built, Settings section anchor or a page)
 SECTIONS = (
     ("libraries", "Libraries", True, "libraries"),
     ("metadata", "Metadata", True, "metadata-providers"),
     ("mylar_import", "Mylar3 Import", True, None),
     ("pull_list_scan", "Pull List Scan", True, None),
-    ("folder_monitoring", "Folder Monitoring", True, "file-processing"),
+    ("folder_monitoring", "Folder Monitoring", True, "folder-monitoring"),
     ("downloads", "Downloads", True, "download-clients"),
     ("schedules", "Schedules", True, None),
     ("users", "Users", True, None),
     ("notifications", "Notifications", True, "notifications"),
-    ("personalization", "Personalization", True, "personalization"),
+    ("personalization", "Personalization", True, "site-defaults"),
     ("repair", "Repair Tour", True, None),
 )
 
-# Sections with no Settings tab whose Summary row links to a page instead
+# Sections with no Settings section whose Summary row links to a page instead
 # (endpoint names, resolved per request so a subpath proxy is honoured).
 LINKS = {
     "mylar_import": "mylar_import.mylar_import_page",

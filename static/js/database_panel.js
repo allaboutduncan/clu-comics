@@ -684,12 +684,16 @@
         });
     }
 
+    // Loaded when the Settings page opens its Database section
+    // (settings-page.js announces each section it shows).
     function init() {
-        const tabBtn = document.getElementById('database-tab');
-        if (!tabBtn) return; // not on the config page
+        const section = document.getElementById('database');
+        if (!section || !section.classList.contains('clu-settings-section')) return; // not on the config page
         bind();
-        tabBtn.addEventListener('shown.bs.tab', refresh);
-        if (tabBtn.classList.contains('active')) refresh();
+        document.addEventListener('clu:settings-section', e => {
+            if (e.detail && e.detail.id === 'database') refresh();
+        });
+        if (!section.hidden) refresh();
     }
 
     if (document.readyState === 'loading') {

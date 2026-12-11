@@ -117,13 +117,13 @@ class TestSettingsPage:
         assert '"flaresolverrEnabled" in data' in src
         assert 'set_setting("FLARESOLVERR_ENABLED"' in src
 
-    def test_template_has_switch_payload_and_test_button(self):
+    def test_template_has_switch_and_test_button_in_the_section_that_saves_it(self):
+        from tests.unit.settings_page_wiring import assert_saved_by_section, section_source
+
         html = _read("templates", "config.html")
-        assert 'id="flaresolverrEnabled"' in html
-        assert "flaresolverrEnabled: document.getElementById('flaresolverrEnabled')?.checked" in html
+        assert_saved_by_section(html, "flaresolverrEnabled", "flaresolverr_enabled", "direct-downloads")
         assert 'url_for("downloads.test_flaresolverr")' in html
-        tab = html.split('id="download-api" role="tabpanel"')[1]
-        assert 'id="flaresolverrEnabled"' in tab.split('role="tabpanel"')[0]
+        assert 'id="testFlaresolverrBtn"' in section_source(html, "direct-downloads")
 
     def test_config_page_passes_the_value(self):
         assert 'flaresolverrEnabled=st["FLARESOLVERR_ENABLED"]' in _read("app.py")

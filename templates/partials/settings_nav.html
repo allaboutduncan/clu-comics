@@ -1,0 +1,75 @@
+{#
+  The Settings page's sidebar (config.html). Each entry names a
+  <section class="clu-settings-section"> on the page by id; the open one is
+  the URL hash (/config#naming), shown by static/js/settings-page.js. Entries
+  with an endpoint are other pages and leave this one.
+#}
+{% set settings_nav = [
+    ('Library', [
+        ('libraries', 'Libraries', 'bi-collection'),
+        ('metadata-providers', 'Metadata Providers', 'bi-cloud-download'),
+        ('metadata-rules', 'Metadata Rules', 'bi-tags'),
+        ('missing-issues', 'Missing Issues', 'bi-question-square'),
+    ]),
+    ('Files', [
+        ('folder-monitoring', 'Folder Monitoring', 'bi-folder-check'),
+        ('file-processing', 'File Processing', 'bi-file-earmark-zip'),
+        ('naming', 'Naming and Rename', 'bi-input-cursor-text'),
+        ('trash', 'Trash Can', 'bi-trash3'),
+    ]),
+    ('Downloads', [
+        ('download-clients', 'Clients and Indexers', 'bi-hdd-network'),
+        ('direct-downloads', 'Direct Downloads', 'bi-download'),
+        ('search-variants', 'Search Variants', 'bi-search'),
+    ]),
+    ('Integrations', [
+        ('api-opds', 'API and OPDS', 'bi-key'),
+        ('reading-sync', 'Komga and Kavita', 'bi-book'),
+        ('notifications', 'Notifications', 'bi-bell'),
+        ('recommendations', 'Recommendations', 'bi-stars'),
+    ]),
+    ('Appearance', [
+        ('site-defaults', 'Site Defaults', 'bi-palette'),
+    ]),
+    ('System', [
+        ('sso', 'Single Sign-On', 'bi-shield-lock'),
+        ('performance', 'Performance and Time', 'bi-speedometer2'),
+        ('database', 'Database', 'bi-database'),
+        ('logging', 'Logging', 'bi-journal-text'),
+        ('@schedules_page', 'Schedules', 'bi-clock-history'),
+        ('@users_page', 'Users', 'bi-people'),
+        ('@logs.logs_page', 'View Logs', 'bi-journal-code'),
+    ]),
+] %}
+<nav class="clu-settings-nav" id="settingsNav" aria-label="Settings sections">
+    <label for="settingsSearch" class="visually-hidden">Search settings</label>
+    <input type="search" class="form-control" id="settingsSearch" placeholder="Search settings"
+        autocomplete="off" aria-describedby="settingsSearchStatus">
+    <p class="small text-muted mt-2 mb-0 d-none" id="settingsSearchStatus" role="status"></p>
+    {% for group, items in settings_nav %}
+    <div class="clu-settings-nav-group" data-nav-group>
+        <div class="clu-settings-nav-heading" id="settings-nav-{{ group | lower }}">{{ group }}</div>
+        <ul class="nav nav-pills flex-column" aria-labelledby="settings-nav-{{ group | lower }}">
+            {% for target, label, icon in items %}
+            <li class="nav-item">
+                {% if target.startswith('@') %}
+                <a class="nav-link" href="{{ url_for(target[1:]) }}">
+                    <i class="bi {{ icon }} me-2" aria-hidden="true"></i>{{ label }}
+                    <i class="bi bi-box-arrow-up-right ms-1 small" aria-hidden="true"></i>
+                    <span class="visually-hidden">(opens another page)</span>
+                </a>
+                {% else %}
+                <a class="nav-link" href="#{{ target }}" data-settings-section="{{ target }}">
+                    <i class="bi {{ icon }} me-2" aria-hidden="true"></i>{{ label }}
+                    <span class="clu-settings-dirty d-none" title="Unsaved changes">
+                        <i class="bi bi-circle-fill" aria-hidden="true"></i>
+                        <span class="visually-hidden">(unsaved changes)</span>
+                    </span>
+                </a>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endfor %}
+</nav>

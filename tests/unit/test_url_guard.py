@@ -227,7 +227,9 @@ class TestDownloadApiSaveWiring:
         html = (ROOT / "templates" / "config.html").read_text(encoding="utf-8")
         assert 'id="downloadAllowPrivateHosts"' in html
         assert "Allow downloads from private network addresses" in html
-        assert "downloadAllowPrivateHosts: document.getElementById('downloadAllowPrivateHosts')?.checked" in html
+        from tests.unit.settings_page_wiring import assert_saved_by_section
+        assert_saved_by_section(html, "downloadAllowPrivateHosts", "download_allow_private_hosts",
+                                "direct-downloads")
 
 
 # ---------------------------------------------------------------------------
