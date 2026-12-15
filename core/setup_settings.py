@@ -299,6 +299,9 @@ WIZARD_SETTINGS = {
     "deleted_files": _schema_text("DELETED_FILES"),
     "hidden_directories": _hidden_directories(),
     "auto_folder_thumbnails": _pref("auto_folder_thumbnails", "bool", True, "file_processing"),
+    # ComicVine auto-move (models.comicvine.auto_move_file); its folder pattern
+    # is custom_move_pattern, in Naming & Rename.
+    "enable_auto_move": _schema("ENABLE_AUTO_MOVE"),
     # Files > Naming & Rename
     "enable_auto_rename": _schema("ENABLE_AUTO_RENAME"),
     "issue_pad_width": _pref("issue_pad_width", "str", "3", "file_processing",
