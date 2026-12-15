@@ -581,3 +581,244 @@ class TestListingPageEntryResolution:
         assert _links_from_url("https://getcomics.org/dls/x")["download_now"]
         # Not fooled by a lookalike host.
         assert _links_from_url("https://pixeldrain.com.evil.com/x")["download_now"]
+
+
+# ===================================================================
+# A post split into paragraph blocks, not <li> items (#901)
+# ===================================================================
+
+# Trimmed from https://getcomics.org/marvel/marvels-voices-infinity-comic-97-100-2024/ ,
+# markup kept as served: the button <p>s are never closed. The post holds two
+# downloads, a #96 block and a #97 - 100 block, each a "<strong>Title</strong>
+# <br><strong>Language :</strong>" paragraph followed by its buttons. The
+# post's own heading paragraph names the whole range and has no buttons, and
+# each block ends in an aio-red "Read Online" button to a reader site.
+_BLOCK_BUTTONS = (
+    '<p style="text-align: center;"><div class="aio-button-center"><div class="aio-pulse">'
+    '<a href="https://getcomics.org/dls/{k}-dn" class="aio-red" title="DOWNLOAD NOW">DOWNLOAD NOW</a></div></div>'
+    '<p style="text-align: center;"><div class="aio-button-center"><div class="aio-pulse">'
+    '<a href="https://1024terabox.com/s/{k}" class="aio-blue" title="TERABOX">TERABOX</a></div></div>'
+    '<p style="text-align: center;"><div class="aio-button-center"><div class="aio-pulse">'
+    '<a href="https://getcomics.org/dls/{k}-mg" class="aio-purple" title="MEGA">MEGA</a></div></div>'
+    '<p style="text-align: center;"><div class="aio-button-center"><div class="aio-pulse">'
+    '<a href="https://getcomics.org/dls/{k}-pd" class="aio-green" title="PIXELDRAIN">PIXELDRAIN</a></div></div>'
+    '<p style="text-align: center;"><div class="aio-button-center"><div class="aio-pulse">'
+    '<a href="https://readcomicsonline.ru/comic/marvels-voices-infinity-comic-2022" class="aio-red" '
+    'title="Read Online">Read Online</a></div></div>'
+)
+
+BLOCK_POST_HTML = (
+    "<html><head><title>Marvel’s Voices Infinity Comic #96 – 100 (2024) – GetComics</title></head>"
+    '<body><article class="post-body"><section class="post-contents">'
+    "<h2>The Story – Marvel’s Voices Infinity Comic #96 – 100 (2024)</h2>"
+    '<p style="text-align: justify;"><strong>Marvel’s Voices Infinity Comic #96 – 100 (2024).</strong></p>'
+    "<h2>Free Comics Download</h2>"
+    '<p style="text-align: center;"><strong>Marvel’s Voices – Infinity Comic #96</strong><br />'
+    "<strong>Language :</strong> English | <strong>Image Format :</strong> JPG | "
+    "<strong>Year :</strong> 2024 | <strong>Size :</strong> 9 MB</p>"
+    + _BLOCK_BUTTONS.format(k="b96")
+    + '<p style="text-align: center;"><strong>Marvel’s Voices Infinity Comic #97 – 100</strong><br />'
+    "<strong>Language :</strong> English | <strong>Image Format :</strong> JPG | "
+    "<strong>Year :</strong> 2024 | <strong>Size :</strong> 38 MB</p>"
+    + _BLOCK_BUTTONS.format(k="b97")
+    + "<p><strong>Notes :</strong> If you have any difficulties to download the files, "
+    'please refer to this <a href="https://getcomics.info/how-to-download/">how-to download page</a>.</p>'
+    "</section></article></body></html>"
+)
+
+_BLOCK_PAGE = "https://getcomics.org/marvel/marvels-voices-infinity-comic-97-100-2024/"
+
+# One download in the same layout: the common case, which must stay one part.
+SINGLE_BLOCK_POST_HTML = (
+    "<html><head><title>Nightwing #140 (2026) – GetComics</title></head>"
+    '<body><article class="post-body"><section class="post-contents">'
+    '<p><strong>Nightwing #140 (2026).</strong></p>'
+    '<p style="text-align: center;"><strong>Nightwing #140</strong><br />'
+    "<strong>Language :</strong> English | <strong>Size :</strong> 40 MB</p>"
+    + _BLOCK_BUTTONS.format(k="nw140")
+    + "</section></article></body></html>"
+)
+
+# A listing page whose entries are heading blocks of DIFFERENT comics.
+LISTING_BLOCKS_HTML = (
+    "<html><head><title>Top 10 – GetComics</title></head>"
+    '<body><article class="post-body"><section class="post-contents">'
+    '<p><strong>Batman #23</strong><br /><strong>Language :</strong> English</p>'
+    + _BLOCK_BUTTONS.format(k="bat23")
+    + '<p><strong>Star Wars #23</strong><br /><strong>Language :</strong> English</p>'
+    + _BLOCK_BUTTONS.format(k="sw23")
+    + "</section></article></body></html>"
+)
+
+
+class TestParagraphBlockParts:
+    """Download time: each heading block is a part, like an <li> part."""
+
+    def _parts(self, html):
+        from models.getcomics import _extract_download_parts
+        return _extract_download_parts(BeautifulSoup(html, "html.parser"))
+
+    def test_each_heading_block_is_a_part(self):
+        parts = self._parts(BLOCK_POST_HTML)
+
+        assert [p["label"] for p in parts] == [
+            "Marvel’s Voices – Infinity Comic #96",
+            "Marvel’s Voices Infinity Comic #97 – 100",
+        ]
+        assert parts[0]["links"] == {
+            "pixeldrain": "https://getcomics.org/dls/b96-pd",
+            "download_now": "https://getcomics.org/dls/b96-dn",
+            "mega": "https://getcomics.org/dls/b96-mg",
+        }
+        assert parts[1]["links"]["pixeldrain"] == "https://getcomics.org/dls/b97-pd"
+
+    def test_wanted_100_gets_the_97_to_100_block_not_96(self):
+        """The reported bug: #100 downloaded the 9 MB #96 file, twice."""
+        from models.getcomics import select_parts_for_issue
+
+        parts = self._parts(BLOCK_POST_HTML)
+        picked = select_parts_for_issue(parts, "100", "Marvel's Voices Infinity Comic")
+
+        assert len(picked) == 1
+        assert picked[0]["links"]["pixeldrain"] == "https://getcomics.org/dls/b97-pd"
+        assert picked[0]["issue_range"] == (97, 100)
+
+    def test_wanted_96_gets_the_96_block(self):
+        from models.getcomics import select_parts_for_issue
+
+        picked = select_parts_for_issue(self._parts(BLOCK_POST_HTML), "96",
+                                        "Marvel's Voices Infinity Comic")
+        assert picked[0]["links"]["pixeldrain"] == "https://getcomics.org/dls/b96-pd"
+        assert picked[0]["issue_range"] is None
+
+    def test_one_heading_block_is_not_split(self):
+        assert self._parts(SINGLE_BLOCK_POST_HTML) == []
+
+    def test_ginseng_roots_main_pack_plus_updates_is_unchanged(self):
+        """One heading block next to <li> parts keeps the main-download path."""
+        labels = [p["label"] for p in self._parts(MIXED_POST_HTML)]
+        assert labels[0] == "Ginseng Roots #1 – 10"
+        assert len(labels) == 3
+
+    def test_read_online_is_never_a_download(self):
+        for part in self._parts(BLOCK_POST_HTML):
+            assert not any("readcomicsonline" in (v or "") for v in part["links"].values())
+
+    @patch("models.getcomics.scraper")
+    def test_get_download_parts_returns_both_blocks(self, mock_scraper):
+        from models.getcomics import get_download_parts
+
+        mock_scraper.get.return_value = _mock_response(BLOCK_POST_HTML)
+        parts = get_download_parts(_BLOCK_PAGE)
+        assert [p["label"] for p in parts] == [
+            "Marvel’s Voices – Infinity Comic #96",
+            "Marvel’s Voices Infinity Comic #97 – 100",
+        ]
+
+
+class TestParagraphBlockIndexEntries:
+    """Index time: each block's title is paired with its own buttons."""
+
+    def test_entries_pair_each_title_with_its_own_block(self):
+        from models.getcomics import _strong_title_entries
+
+        entries = _strong_title_entries(BeautifulSoup(BLOCK_POST_HTML, "html.parser"))
+
+        assert [(t, url) for t, _links, url in entries] == [
+            ("Marvel’s Voices – Infinity Comic #96", "https://getcomics.org/dls/b96-dn"),
+            ("Marvel’s Voices Infinity Comic #97 – 100", "https://getcomics.org/dls/b97-dn"),
+        ]
+
+    def test_post_heading_paragraph_is_not_an_entry(self):
+        """It was paired with the #96 block's link and outranked the real entry."""
+        from models.getcomics import _enumerate_page_entries, _slugify_entry_title
+
+        slugs = [s for s, _ in _enumerate_page_entries(BeautifulSoup(BLOCK_POST_HTML, "html.parser"))]
+        assert _slugify_entry_title("Marvel’s Voices Infinity Comic #96 – 100 (2024).") not in slugs
+        assert slugs == [
+            _slugify_entry_title("Marvel’s Voices – Infinity Comic #96"),
+            _slugify_entry_title("Marvel’s Voices Infinity Comic #97 – 100"),
+        ]
+
+    def test_top_10_pairing_skips_read_online_buttons(self):
+        from models.getcomics import _strong_title_entries
+
+        html = (
+            '<html><body><article class="post-body">'
+            '<p><strong>Alpha #1</strong></p>'
+            '<p><a class="aio-red" href="https://getcomics.org/dls/a1">DOWNLOAD NOW</a></p>'
+            '<p><a class="aio-red" href="https://readcomicsonline.ru/x">Read Online</a></p>'
+            '<p><strong>Beta #2</strong></p>'
+            '<p><a class="aio-red" href="https://getcomics.org/dls/b2">DOWNLOAD NOW</a></p>'
+            "</article></body></html>"
+        )
+        entries = _strong_title_entries(BeautifulSoup(html, "html.parser"))
+        assert [(t, url) for t, _l, url in entries] == [
+            ("Alpha #1", "https://getcomics.org/dls/a1"),
+            ("Beta #2", "https://getcomics.org/dls/b2"),
+        ]
+
+    def test_indexed_rows_resolve_to_their_own_block(self, db_connection):
+        from unittest.mock import MagicMock
+        from models.getcomics import (
+            _scrape_url_to_index, _ensure_urls_table, get_result_parts,
+        )
+        from core.database import get_db_connection
+
+        _ensure_urls_table()
+        resp = MagicMock(status_code=200, text=BLOCK_POST_HTML)
+        resp.headers = {}
+        fake_scraper = MagicMock()
+        fake_scraper.get.return_value = resp
+
+        with patch("models.getcomics.cloudscraper.create_scraper", return_value=fake_scraper):
+            _scrape_url_to_index(_BLOCK_PAGE)
+
+        conn = get_db_connection()
+        rows = conn.execute(
+            "SELECT url, title, download_url FROM getcomics_urls "
+            "WHERE full_url = ? AND url LIKE ?", (_BLOCK_PAGE, "%#%"),
+        ).fetchall()
+        conn.close()
+        stored = {r["title"]: r["download_url"] for r in rows}
+        assert set(stored.values()) == {"https://getcomics.org/dls/b96-dn",
+                                        "https://getcomics.org/dls/b97-dn"}
+        assert not any("readcomicsonline" in (v or "") for v in stored.values())
+
+        with patch("models.getcomics.scraper", fake_scraper):
+            for row in rows:
+                parts = get_result_parts({"link": row["url"],
+                                          "download_url": row["download_url"]})
+                assert len(parts) == 1
+                assert parts[0]["links"]["download_now"] == row["download_url"]
+
+
+class TestStaleBlockPostEntry:
+    """A row indexed before #901 under the post's own heading, with #96's link."""
+
+    @patch("models.getcomics.scraper")
+    def test_stale_entry_on_a_split_post_resolves_through_its_parts(self, mock_scraper):
+        from models.getcomics import (
+            get_result_parts, select_parts_for_issue, _slugify_entry_title,
+        )
+
+        mock_scraper.get.return_value = _mock_response(BLOCK_POST_HTML)
+        stale = _slugify_entry_title("Marvel’s Voices Infinity Comic #96 – 100 (2024).")
+        parts = get_result_parts({"link": f"{_BLOCK_PAGE}#{stale}",
+                                  "download_url": "https://getcomics.org/dls/b96-dn"})
+
+        assert len(parts) == 2
+        picked = select_parts_for_issue(parts, "100", "Marvel's Voices Infinity Comic")
+        assert picked[0]["links"]["pixeldrain"] == "https://getcomics.org/dls/b97-pd"
+
+    @patch("models.getcomics.scraper")
+    def test_listing_of_different_comics_keeps_the_stored_link(self, mock_scraper):
+        """Parts are picked by issue number alone: Batman #23 is not Star Wars #23."""
+        from models.getcomics import get_result_parts
+
+        mock_scraper.get.return_value = _mock_response(LISTING_BLOCKS_HTML)
+        parts = get_result_parts({"link": f"{_BLOCK_PAGE}#999-gone",
+                                  "download_url": "https://getcomics.org/dls/stored"})
+
+        assert parts == [{"label": None, "links": {
+            "pixeldrain": None, "download_now": "https://getcomics.org/dls/stored", "mega": None}}]
