@@ -1037,6 +1037,125 @@ def _main_download_links(soup, part_items) -> dict:
     return _extract_download_links(BeautifulSoup(''.join(buttons), 'html.parser'), log=False)
 
 
+_READ_ONLINE = re.compile(r'\bread\s*online\b', re.IGNORECASE)
+
+
+def _is_read_online_button(a) -> bool:
+    """True for a post's "Read Online" button, which links to a reader site.
+
+    It is styled ``aio-red`` like DOWNLOAD NOW, so a count of ``aio-red``
+    buttons includes it: one per block on a post split into paragraph blocks,
+    which shifted the Top-10 pairing by one entry (#901).
+    """
+    label = f"{a.get('title') or ''} {a.get_text(' ', strip=True)}"
+    if _READ_ONLINE.search(label):
+        return True
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(a.get('href', '') or '').hostname or '').lower()
+    except ValueError:
+        return False
+    return 'readcomicsonline' in host
+
+
+def _block_heading_title(language_strong) -> str:
+    """The title ``<strong>`` that opens a "Language :" line, or "".
+
+    A download block is ``<strong>Title</strong><br><strong>Language :</strong>``;
+    the title is the element just before the label, past the ``<br>``.
+    """
+    prev = language_strong.find_previous_sibling()
+    while prev is not None and prev.name == 'br':
+        prev = prev.find_previous_sibling()
+    if prev is None or prev.name != 'strong':
+        return ''
+    text = prev.get_text(' ', strip=True)
+    if not text or any(text.startswith(kw) for kw in _ENTRY_METADATA_LABELS):
+        return ''
+    return text
+
+
+def _heading_blocks(roots, exclude=()) -> list[tuple[str, list]]:
+    """A post's download blocks, as ``[(title, [button <a>, ...])]``.
+
+    GetComics opens each download with a paragraph whose first ``<strong>`` is
+    its title, then "Language : ... | Size : ...", then that download's buttons.
+    Most posts have one block. A post holding two downloads in this layout --
+    "Marvel's Voices Infinity Comic #96 – 100" is a #96 block then a #97 – 100
+    block -- has no ``<li>`` to split on, so it was read as one download and
+    every issue got the first block's file (#901).
+
+    Walked in document order over ``strong`` and ``a`` alone, so it does not
+    depend on how a parser nests GetComics' unclosed ``<p>`` tags. A button
+    belongs to the last block opened before it. Buttons before the first
+    block, inside *exclude* (a post's ``<li>`` parts), under a collapsed
+    "OLD LINKS" spoiler, or labelled Read Online belong to no block.
+    """
+    excluded = {id(e) for e in exclude}
+    seen: set[int] = set()
+    blocks: list[tuple[str, list]] = []
+    current = None
+    for root in roots:
+        for el in root.find_all(['strong', 'a']):
+            if id(el) in seen:
+                continue
+            seen.add(id(el))
+            if el.name == 'strong':
+                if el.get_text(strip=True).startswith('Language'):
+                    title = _block_heading_title(el)
+                    current = (title, []) if title else None
+                    if current:
+                        blocks.append(current)
+                continue
+            if current is None or not any('aio-' in c for c in (el.get('class') or [])):
+                continue
+            if _is_read_online_button(el):
+                continue
+            if any(id(p) in excluded or 'su-spoiler' in (p.get('class') or [])
+                   for p in el.parents):
+                continue
+            current[1].append(el)
+    return blocks
+
+
+def _links_of_buttons(buttons) -> dict:
+    """:func:`_extract_download_links` over just these buttons."""
+    return _extract_download_links(
+        BeautifulSoup(''.join(str(b) for b in buttons), 'html.parser'), log=False)
+
+
+def _heading_block_parts(soup, exclude=()) -> list[dict]:
+    """The download blocks of a post that carry a supported link, as parts."""
+    roots = soup.select('article, div.post-content, div.entry-content')
+    parts = []
+    for title, buttons in _heading_blocks(roots, exclude):
+        links = _links_of_buttons(buttons)
+        if not any(links.values()):
+            continue
+        label = _SIZE_SUFFIX.sub('', title).strip()
+        if label:
+            parts.append({"label": label, "links": links})
+    return parts
+
+
+def _parts_name_one_series(parts: list[dict]) -> bool:
+    """True if every part's label names the same series before its ``#``.
+
+    :func:`select_parts_for_issue` picks a part by issue number alone, which is
+    right inside one post and wrong across a listing page, where Batman #23 and
+    Star Wars #23 sit side by side. Punctuation-blind, so "Marvel's Voices –
+    Infinity Comic #96" and "Marvel's Voices Infinity Comic #97 – 100" agree.
+    """
+    from core.series_names import ascii_words
+    names = set()
+    for part in parts:
+        label = part.get("label") or ""
+        if "#" not in label:
+            return False
+        names.add(ascii_words(label.split("#", 1)[0]).strip())
+    return len(names) == 1 and "" not in names
+
+
 def _extract_download_parts(soup) -> list[dict]:
     """Split a post into its separately-downloadable parts.
 
@@ -1051,6 +1170,11 @@ def _extract_download_parts(soup) -> list[dict]:
     "UPDATE:" list of later issues, like Ginseng Roots #1-10 plus #11 and #12
     -- gets that main download as its first part, labelled with the post's
     download heading.
+
+    A post can also hold several downloads as paragraph blocks, each a
+    "<strong>Title</strong> / Language : ... Size :" heading followed by its
+    buttons (:func:`_heading_blocks`). Two or more such blocks are parts too,
+    ahead of any ``<li>`` parts, in place of the single main download (#901).
 
     Returns:
         ``[{"label": str, "links": dict}]`` when the post has two or more
@@ -1070,6 +1194,9 @@ def _extract_download_parts(soup) -> list[dict]:
             continue
         items.append(li)
         parts.append({"label": label, "links": links})
+    blocks = _heading_block_parts(soup, items)
+    if len(blocks) >= 2:
+        return blocks + parts
     if not parts:
         return []
     main = _main_download_links(soup, items)
@@ -1391,6 +1518,19 @@ def get_download_parts(page_url: str, max_attempts: int = 3,
                             f"({providers})"
                         )
                         return [{"label": None, "links": entry_links}]
+                    # A post split into labelled parts: the caller picks the
+                    # part by its label (select_parts_for_issue), which is
+                    # better evidence than a stored link. Rows indexed before
+                    # #901 paired a split post's own title ("#96 – 100") with
+                    # its FIRST block's link (#96 only), so that stored link is
+                    # the wrong comic.
+                    split = _extract_download_parts(soup)
+                    if split and _parts_name_one_series(split):
+                        logger.info(
+                            f"Page entry '{entry_slug}' not found on {fetch_url} — "
+                            f"the post is split; returning its {len(split)} labelled parts"
+                        )
+                        return split
                     # The page has changed since it was indexed. The link stored
                     # for this entry is the stalest copy of the answer -- and has
                     # no mirrors -- but it is still *this* entry's link, so it
@@ -4711,6 +4851,62 @@ def _slugify_entry_title(text: str) -> str:
     return slug[:50]
 
 
+def _strong_title_entries(soup) -> list[tuple[str, dict, str | None]]:
+    """The Top-10-style ("variant 2") entries of a page: ``(title, links, url)``.
+
+    One copy for the indexer and :func:`_enumerate_page_entries`, so an entry's
+    slug and the links it resolves to come from the same pairing.
+
+    * A page whose entries are heading blocks (:func:`_heading_blocks`) pairs
+      each title with its own block's buttons.
+    * Otherwise titles (``<strong>`` children of a ``<p>``) and ``aio-red``
+      buttons are paired by document order, as before. Read Online buttons are
+      not downloads and are left out of the count: kept in, they paired
+      "Marvel's Voices – Infinity Comic #96" with a readcomicsonline link
+      (#901).
+
+    *url* is the link the index stores for the entry; *links* has every
+    provider the entry offers.
+    """
+    articles = soup.find_all('article', class_='post-body')
+    if not articles:
+        return []
+    article = articles[0]
+
+    entries = []
+    for title, buttons in _heading_blocks([article]):
+        links = _links_of_buttons(buttons)
+        if any(links.values()):
+            url = next((b.get('href') for b in buttons
+                        if 'aio-red' in (b.get('class') or []) and b.get('href')),
+                       None) or next((b.get('href') for b in buttons if b.get('href')), None)
+            entries.append((title, links, url))
+    if len(entries) >= 2:
+        return entries
+
+    all_buttons = [b for b in article.find_all('a', class_=lambda c: c and 'aio-red' in c)
+                   if not _is_read_online_button(b)]
+    if len(all_buttons) < 2:
+        return []
+    titles_found: list = []
+    for p in article.find_all('p'):
+        for s in p.find_all('strong', recursive=False):
+            text = s.get_text(strip=True)
+            if text and not any(text.startswith(kw) for kw in _ENTRY_METADATA_LABELS):
+                if len(text) > 3:
+                    titles_found.append(text)
+                    break
+    entries = []
+    for title_text, btn in zip(titles_found, all_buttons):
+        href = btn.get('href', '') if btn else None
+        links = (_extract_download_links(btn.parent, log=False)
+                 if href and btn.parent else {})
+        if href and not any(links.values()):
+            links = {"pixeldrain": None, "download_now": href, "mega": None}
+        entries.append((title_text, links, href))
+    return entries
+
+
 def _enumerate_page_entries(soup) -> list[tuple[str, dict]]:
     """Every comic on a listing page, as ``(entry_slug, links)``.
 
@@ -4742,29 +4938,10 @@ def _enumerate_page_entries(soup) -> list[tuple[str, dict]]:
             continue
         _add(h.get_text(strip=True), _extract_download_links(el, log=False))
 
-    # Variant 2: Top-10-style page -- titles are <strong>, buttons are matched
-    # by document order, so one button is all an entry has.
-    articles = soup.find_all('article', class_='post-body')
-    if articles:
-        article = articles[0]
-        all_buttons = article.find_all('a', class_=lambda c: c and 'aio-red' in c)
-        if len(all_buttons) >= 2:
-            titles_found: list = []
-            for p in article.find_all('p'):
-                for s in p.find_all('strong', recursive=False):
-                    text = s.get_text(strip=True)
-                    if text and not any(text.startswith(kw) for kw in _ENTRY_METADATA_LABELS):
-                        if len(text) > 3:
-                            titles_found.append(text)
-                            break
-            for title_text, btn in zip(titles_found, all_buttons):
-                href = btn.get('href', '') if btn else None
-                if not href:
-                    continue
-                links = _extract_download_links(btn.parent, log=False) if btn.parent else {}
-                if not any(links.values()):
-                    links = {"pixeldrain": None, "download_now": href, "mega": None}
-                _add(title_text, links)
+    # Variant 2: Top-10-style page -- <strong> titles, each with its own
+    # heading block's buttons or, failing that, paired by document order.
+    for title_text, links, _url in _strong_title_entries(soup):
+        _add(title_text, links)
 
     # Variant 3: one <li> per comic.
     for li in _content_list_items(soup):
@@ -4973,33 +5150,14 @@ def _scrape_url_to_index(url: str, url_slug: str = "", series_norm: str = "", la
                     break
             _parse_and_store(title_text, download_url, entry_url)
 
-        # Listing page (variant 2): Top-10-style collection page.
-        # Structure: titles are in <strong> tags (direct children of <p> elements in
-        # <article>), download buttons are in the same <article>. We match by order:
-        # titles[i] -> buttons[i]. The title <strong> is identified by filtering out
-        # metadata labels (Language, Year, Size, Image Format, etc.).
-        articles = soup.find_all('article', class_='post-body')
-        if articles:
-            article = articles[0]
-            all_buttons = article.find_all('a', class_=lambda c: c and 'aio-red' in c)
-            if len(all_buttons) >= 2:
-                # Title <strong> tags are direct children of <p>, filtered by excluding
-                # metadata labels
-                _METADATA_LABELS = _ENTRY_METADATA_LABELS
-                titles_found: list = []
-                for p in article.find_all('p'):
-                    for s in p.find_all('strong', recursive=False):
-                        text = s.get_text(strip=True)
-                        if text and not any(text.startswith(kw) for kw in _METADATA_LABELS):
-                            if len(text) > 3:
-                                titles_found.append(text)
-                                break
-                # Match by order
-                for title_text, btn in zip(titles_found, all_buttons):
-                    download_url = btn.get('href', '') if btn else None
-                    entry_slug = _slugify(title_text)
-                    entry_url = f"{url}#{entry_slug}"
-                    _parse_and_store(title_text, download_url, entry_url)
+        # Listing page (variant 2): Top-10-style collection page, or a post
+        # holding several downloads as heading blocks (#901). Shared with
+        # _enumerate_page_entries, so the slug stored here resolves to the
+        # same entry's links at download time.
+        for title_text, _links, download_url in _strong_title_entries(soup):
+            entry_slug = _slugify(title_text)
+            entry_url = f"{url}#{entry_slug}"
+            _parse_and_store(title_text, download_url, entry_url)
 
         # Listing page (variant 3): <li> based pages with inline-styled download links.
         # Structure: each comic entry is a <li> containing title text followed by

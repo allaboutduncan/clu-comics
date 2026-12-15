@@ -101,6 +101,32 @@ with Download Packs on (see **Range Pack Handling**). A manual grab does the sam
 modal passes the issue (only for a scored result list); every part is queued
 only when there is no issue to go by.
 
+#### Paragraph-block parts (#901)
+
+The other split layout has no `<li>`: each download is a
+`<strong>Title</strong><br><strong>Language :</strong> … Size :` paragraph
+followed by its own buttons ("Marvel's Voices Infinity Comic #96 – 100" is a
+#96 block then a #97 – 100 block). Read whole, the page gave every issue the
+first block's file. `_heading_blocks` walks `strong` and `a` in document order
+(GetComics never closes its button `<p>`s, so do not rely on nesting); two or
+more blocks are parts, ahead of any `<li>` parts and in place of the single
+main download. One block is the ordinary post and stays unsplit.
+
+- **Read Online is not a download.** It is `aio-red` like DOWNLOAD NOW
+  (`_is_read_online_button`), and counting it shifted the Top-10 pairing.
+- **Variant 2 of the indexer and `_enumerate_page_entries` share
+  `_strong_title_entries`**: heading blocks first, the old title/button zip
+  only when there are fewer than two. The post's own heading paragraph is no
+  longer an entry.
+- **A stale `#fragment` on a split post resolves through the labelled parts**,
+  not its stored link: rows indexed before #901 stored the first block's link
+  under the post's range title. Only when every part's label names one series
+  (`_parts_name_one_series`), because `select_parts_for_issue` picks by issue
+  number alone and a listing page holds Batman #23 next to Star Wars #23.
+
+Tests: `TestParagraphBlockParts`, `TestParagraphBlockIndexEntries`,
+`TestStaleBlockPostEntry` in `tests/mocked/test_getcomics_split_posts.py`.
+
 #### A `#fragment` link is one comic on a listing page, not a post
 
 A GetComics *listing* page (a weekly update, a Top-10 collection) holds many
