@@ -289,6 +289,16 @@ class TestSettingsApi:
         assert app.config["TRASH_MAX_SIZE_MB"] == 4096
         assert app.config["AUTOCONVERT"] is True
 
+    def test_auto_move_reaches_the_app_config_comicvine_reads(self, app, client):
+        """models.comicvine.auto_move_file reads app.config["ENABLE_AUTO_MOVE"]."""
+        from core.settings import get_bool
+
+        for value in (True, False):
+            data = client.post(SETTINGS_URL, json={"enable_auto_move": value}).get_json()
+            assert data["settings"]["enable_auto_move"] is value
+            assert get_bool("ENABLE_AUTO_MOVE") is value
+            assert app.config["ENABLE_AUTO_MOVE"] is value
+
     def test_download_mirrors_reach_the_app_config_mirror(self, app, client):
         """The auto-download reads DOWNLOAD_PROVIDER_PRIORITY from app.config."""
         client.post(SETTINGS_URL, json={"download_provider_priority": "mega",

@@ -70,9 +70,23 @@ def test_the_types_match_what_the_partial_save_expects(html):
 def test_the_page_no_longer_posts_the_tab_wide_saves(html):
     for url in ("/api/config/file-processing", "/api/config/download-api", "/api/config/system-perf"):
         assert url not in html
-    for gone in ("saveFileProcessingSettings", "saveDownloadApiSettings", "saveSystemPerfSettings",
-                 "enableAutoMove"):
+    for gone in ("saveFileProcessingSettings", "saveDownloadApiSettings", "saveSystemPerfSettings"):
         assert gone not in html
+
+
+def test_the_comicvine_auto_move_switch_is_back_in_file_processing(html):
+    """From about February 2026 until v7.6 the page had no control for
+    ENABLE_AUTO_MOVE, so anyone whose save had switched it off could not turn
+    it back on. It is a section input now, saved through the partial save."""
+    from core.setup_settings import WIZARD_SETTINGS
+
+    section = section_source(html, "file-processing")
+    tag = re.search(r'<input\b[^>]*\bdata-setting="enable_auto_move"[^>]*>', section, re.S)
+    assert tag, "the auto-move switch is not in File Processing"
+    assert 'type="checkbox"' in tag.group(0)
+    assert "{% if enableAutoMove %}checked{% endif %}" in tag.group(0)
+    assert WIZARD_SETTINGS["enable_auto_move"][0] == "bool"
+
 
 
 def test_the_save_goes_to_the_setup_endpoint(html, page_js):
