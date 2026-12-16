@@ -2687,7 +2687,7 @@ class TestBackfillCredits:
         from routes.metadata import _run_backfill_job
         import core.app_state as app_state
 
-        mock_run.return_value = {"checked": 3, "updated": 2, "still_empty": 1,
+        mock_run.return_value = {"checked": 3, "updated": 2, "unchanged": 1,
                                  "skipped": 0, "errors": 0, "stopped_early": False,
                                  "dry_run": False}
         with app.test_request_context():

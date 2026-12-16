@@ -4872,7 +4872,7 @@ def _rename_config_for(folder_path):
 
 
 def _run_backfill_job(op_id, flask_app, days, limit, dry_run):
-    """Background worker for the manual credit backfill.
+    """Background worker for the manual Metron metadata refresh.
 
     Metron's pacer allows ~15 requests a minute, so a full sweep runs for
     minutes -- well past gunicorn's request timeout. It reports through
@@ -4905,13 +4905,14 @@ def _run_backfill_job(op_id, flask_app, days, limit, dry_run):
 @metadata_bp.route('/api/metadata/backfill-credits', methods=['POST'])
 @require_role("owner")
 def backfill_credits():
-    """Re-fetch Metron credits for recently tagged files that have none.
+    """Refresh Metron-tagged files whose Metron record has changed.
 
     Metron records are often completed after a comic ships, so a file tagged on
-    release morning can be written with no creators at all -- and once ComicInfo
-    carries Notes, no automatic path ever re-tags it. This is the manual trigger
-    for the same sweep the daily series sync runs (core.credit_backfill), for
-    when the user wants those files repaired now.
+    release morning can be written with few creators and no characters -- and
+    once ComicInfo carries Notes, no automatic path ever re-tags it. This is
+    the manual trigger for the same sweep the daily series sync runs
+    (core.credit_backfill), for when the user wants those files updated now.
+    The route keeps its old name; the sweep was credits-only once.
 
     Input: {days, limit, dry_run} -- all optional.
     Returns an op_id immediately; progress lands in Active Operations.
@@ -4931,7 +4932,7 @@ def backfill_credits():
 
         dry_run = bool(data.get('dry_run'))
         op_id = app_state.register_operation(
-            "credit_backfill", "Backfilling creator credits"
+            "credit_backfill", "Refreshing metadata from Metron"
         )
         # An explicit request runs regardless of the credit_backfill_enabled
         # preference -- that switch only governs the scheduled sweep.
@@ -4944,7 +4945,7 @@ def backfill_credits():
         return jsonify({
             "success": True,
             "op_id": op_id,
-            "message": "Credit backfill started — progress shows in Active Operations",
+            "message": "Metron refresh started — progress shows in Active Operations",
         }), 202
     except Exception as e:
         app_logger.error(f"[backfill-credits] Error: {e}")

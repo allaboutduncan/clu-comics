@@ -310,19 +310,20 @@
                     <input class="form-check-input" type="checkbox" id="creditBackfillEnabled" checked
                         onchange="saveCreditBackfillPref()">
                     <label class="form-check-label" for="creditBackfillEnabled">
-                        Backfill missing creator credits after each sync
+                        Refresh metadata when Metron updates a record, after each sync
                     </label>
                 </div>
                 <small class="form-text text-muted">
-                    Metron often adds credits hours after a comic ships, so files tagged on release
-                    morning can end up with no creators. This re-checks recently tagged files and
-                    fills them in — existing tags are kept.
+                    Metron often adds creators and characters after a comic ships, so a file tagged on
+                    release morning can be incomplete. This asks Metron which issues changed and rewrites
+                    the Metron-tagged files for them. Metron's values replace the file's; tags Metron
+                    does not supply are kept.
                 </small>
             </div>
             <div class="col-md-4">
                 <button type="button" class="btn btn-outline-primary w-100" onclick="runCreditBackfill()"
-                    title="Re-check recently tagged files for missing creator credits">
-                    <i class="bi bi-person-badge"></i> Backfill Credits Now
+                    title="Check Metron-tagged files for records Metron has updated">
+                    <i class="bi bi-person-badge"></i> Refresh from Metron Now
                 </button>
             </div>
         </div>
@@ -839,7 +840,7 @@
             .then(response => response.json())
             .then(data => {
                 if (data.success) {
-                    CLU.toast(enabled ? 'Credit backfill enabled' : 'Credit backfill disabled', 'success');
+                    CLU.toast(enabled ? 'Metron refresh enabled' : 'Metron refresh disabled', 'success');
                 } else {
                     CLU.toast(data.error || 'Could not save preference', 'error');
                 }
@@ -867,7 +868,7 @@
             .then(response => response.json())
             .then(data => {
                 if (data.success) {
-                    CLU.toast(data.message || 'Credit backfill started', 'success');
+                    CLU.toast(data.message || 'Metron refresh started', 'success');
                 } else {
                     CLU.toast(data.error || 'Unknown error', 'error');
                 }
