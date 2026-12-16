@@ -59,3 +59,48 @@ class TestFillBlank:
     def test_unparseable_is_noop(self):
         out, filled = fill_blank_comicinfo_bytes(b"<ComicInfo>", b"<ComicInfo/>")
         assert out == b"<ComicInfo>" and filled == []
+
+
+class TestNotesModified:
+    """The Metron record's ``modified`` time is the refresh sweep's change
+    token, and it is read back out of the file's own Notes."""
+
+    def test_reads_the_stamp_the_mapper_writes(self):
+        from datetime import datetime, timedelta, timezone
+
+        from core.comicinfo import notes_modified
+
+        notes = ("Metadata from Metron. Resource URL: https://metron.cloud/issue/"
+                 "absolute-batman-beyond-ark-m-2027-1/ \u2014 modified "
+                 "2026-11-27 11:52:37.013696-05:00.")
+        assert notes_modified(notes) == datetime(
+            2026, 11, 27, 11, 52, 37, 13696, tzinfo=timezone(timedelta(hours=-5))
+        )
+
+    def test_a_stamp_with_no_offset_is_utc(self):
+        from datetime import datetime, timezone
+
+        from core.comicinfo import notes_modified
+
+        assert notes_modified("x - modified 2026-08-26T06:20:00.") == datetime(
+            2026, 8, 26, 6, 20, tzinfo=timezone.utc
+        )
+
+    @pytest.mark.parametrize("notes", [
+        None,
+        "",
+        "Metadata from Metron. Resource URL: Unknown \u2014 modified Unknown.",
+        "Metadata from Metron. Resource URL: https://metron.cloud/issue/x/",
+        "modified 2026-13-45 99:99:99.",
+        "Scraped 2026-11-27 11:52:37",
+    ])
+    def test_no_readable_stamp_is_none(self, notes):
+        from core.comicinfo import notes_modified
+
+        assert notes_modified(notes) is None
+
+    def test_feed_timestamps_compare_across_offsets(self):
+        from core.comicinfo import parse_provider_timestamp
+
+        assert parse_provider_timestamp("2026-11-27 11:52:37-05:00") == \
+            parse_provider_timestamp("2026-11-27T16:52:37Z")

@@ -398,6 +398,61 @@ class TestFetchIssueDetail:
         assert result["credits"] == [{"creator": "Bengal"}]
 
 
+class TestFetchIssueIfModified:
+    """The conditional fetch has three answers, and "could not ask" must never
+    read as "nothing changed": the sweep would stop looking at the file."""
+
+    SINCE = datetime(2026, 11, 27, 16, 52, 37, tzinfo=timezone.utc)
+
+    def test_sends_the_stamp_and_returns_the_changed_issue(self):
+        from models.metron import fetch_issue_if_modified
+
+        api = MagicMock()
+        api.issue.return_value = SimpleNamespace(id=185496)
+
+        result = fetch_issue_if_modified(_client(api), "185496", since=self.SINCE)
+
+        api.issue.assert_called_once_with(185496, if_modified_since=self.SINCE)
+        assert result.id == 185496
+
+    def test_a_304_is_not_modified(self):
+        from models.metron import NOT_MODIFIED, fetch_issue_if_modified
+
+        api = MagicMock()
+        api.issue.return_value = None  # mokkari's answer for a 304
+
+        assert fetch_issue_if_modified(_client(api), 185496, since=self.SINCE) is NOT_MODIFIED
+
+    def test_a_failed_call_is_none(self):
+        from mokkari.exceptions import ApiError
+
+        from models.metron import fetch_issue_if_modified
+
+        api = MagicMock()
+        api.issue.side_effect = ApiError("boom")
+
+        assert fetch_issue_if_modified(_client(api), 185496, since=self.SINCE) is None
+
+    def test_no_stamp_is_a_plain_live_fetch(self):
+        from models.metron import fetch_issue_if_modified
+
+        api = MagicMock()
+        api.cache = None
+        api.issue.return_value = SimpleNamespace(id=185496)
+
+        result = fetch_issue_if_modified(_client(api), 185496, since=None)
+
+        api.issue.assert_called_once_with(185496)
+        assert result.id == 185496
+
+    def test_non_numeric_id_never_calls_the_api(self):
+        from models.metron import fetch_issue_if_modified
+
+        api = MagicMock()
+        assert fetch_issue_if_modified(_client(api), "nope", since=self.SINCE) is None
+        api.issue.assert_not_called()
+
+
 class TestListIssuesModifiedSince:
     """Metron finishes issue records after a comic ships, and ``modified`` is
     the field that says so. Asking which issues changed is one paged list call

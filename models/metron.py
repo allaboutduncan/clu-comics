@@ -1057,6 +1057,48 @@ def fetch_issue_detail(api, issue_id, context: str = ""):
     return api.using(context=f"{label} {context}".strip()).issue(issue_id)
 
 
+# What ``fetch_issue_if_modified`` returns for a 304. A failed call is None, and
+# the two must never be confused: "I could not ask" is not "nothing changed".
+NOT_MODIFIED = object()
+_FETCH_FAILED = object()
+
+
+def fetch_issue_if_modified(api, issue_id, since=None, context: str = ""):
+    """Fetch ``/issue/<id>/`` only if Metron changed it after ``since``.
+
+    Sends ``If-Modified-Since`` (mokkari's ``issue(if_modified_since=)``), so an
+    unchanged record costs a 304 with no body. That request skips mokkari's
+    cache in both directions, so nothing is purged. With no ``since`` this is
+    ``fetch_issue_detail``.
+
+    Args:
+        api: MetronClient.
+        issue_id: Metron issue id.
+        since: Aware datetime of the copy already held (a file's Notes stamp).
+        context: Optional suffix for the log label.
+
+    Returns:
+        The mokkari ``Issue``; ``NOT_MODIFIED`` for a 304; None when the call
+        failed.
+    """
+    if since is None:
+        return fetch_issue_detail(api, issue_id, context=context)
+    try:
+        issue_id = int(issue_id)
+    except (TypeError, ValueError):
+        return None
+
+    label = f"checking issue ID {issue_id} for changes {context}".strip()
+    result = api.using(default=_FETCH_FAILED, context=label).issue(
+        issue_id, if_modified_since=since
+    )
+    if result is _FETCH_FAILED:
+        return None
+    if result is None:
+        return NOT_MODIFIED
+    return result
+
+
 def get_issue_metadata(
     api, series_id: int, issue_number: str
 ) -> Optional[Dict[str, Any]]:

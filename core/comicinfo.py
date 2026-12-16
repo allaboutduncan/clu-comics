@@ -417,6 +417,51 @@ def provider_from_notes(notes):
     return None
 
 
+# The record timestamp the Metron mapper writes into Notes ("... modified
+# 2026-11-27 11:52:37.013696-05:00."). Older files carry the ISO "T" form.
+_PROVIDER_TIMESTAMP = re.compile(
+    r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|[+-]\d{2}:?\d{2})?"
+)
+_NOTES_MODIFIED = re.compile(r"\bmodified\s+(" + _PROVIDER_TIMESTAMP.pattern + ")")
+
+
+def parse_provider_timestamp(text):
+    """Parse a provider's ``modified`` timestamp into an aware datetime, or None.
+
+    A timestamp with no offset is read as UTC. Never raises: this is a change
+    token read from files and API rows, and an unreadable one means "unknown".
+    """
+    from datetime import datetime, timezone
+
+    match = _PROVIDER_TIMESTAMP.search(str(text or ""))
+    if not match:
+        return None
+    stamp, offset = match.group(1), match.group(2) or ""
+    if offset == "Z":
+        offset = "+00:00"
+    elif offset and ":" not in offset:
+        offset = f"{offset[:3]}:{offset[3:]}"
+    try:
+        parsed = datetime.fromisoformat(stamp.replace(" ", "T") + offset)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def notes_modified(notes):
+    """The provider record's ``modified`` time a file's Notes was written from.
+
+    None when the Notes carries no stamp ("modified Unknown", a file tagged
+    before the stamp existed) or one that cannot be read.
+    """
+    match = _NOTES_MODIFIED.search(str(notes or ""))
+    if not match:
+        return None
+    return parse_provider_timestamp(match.group(1))
+
+
 # ComicVine issue ids as taggers write them. Web is the strongest signal; the
 # explicit ComicVine forms in Notes are CLU's own urn ("[Issue ID 4000-N]
 # urn:comicvine:4000-N") and ComicTagger's older "[CVDB N]". A bare "Issue ID:

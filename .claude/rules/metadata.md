@@ -251,7 +251,20 @@ re-ask "the provider that tagged *this* file" (#579).
   adds only tags that are blank (`fill_blank_comicinfo_bytes`, the inverse of
   `merge_comicinfo_bytes`). `Notes` is never refilled. Manual-tagged and
   unrecognised files are skipped, not guessed. It is separate from the
-  scheduled `core/credit_backfill.py`, which stays Metron/credits/recent only.
+  scheduled `core/credit_backfill.py` (below).
+- **The scheduled Metron refresh** (`core/credit_backfill.py`, after the nightly
+  series sync) rewrites a Metron-tagged file when its record's `modified` is
+  newer than the stamp in the file's `Notes` (`core.comicinfo.notes_modified`).
+  It was credits-only and skipped any file with one creator, so a comic tagged
+  with 2 of its 11 creators never caught up. **Metron wins** there: the write
+  is the default merge, not fill-blank. It requires `provider_from_notes ==
+  'metron'`, because a re-tag from another provider carries `<MetronId>`
+  forward. A record edit that changes no ComicInfo tag (`_changed_tags`) writes
+  nothing and is remembered in `metron_issue_checks` (keyed on the issue id),
+  or the feed would re-offer it nightly. The sparse pass asks with
+  `metron.fetch_issue_if_modified` (`If-Modified-Since`), which returns
+  `NOT_MODIFIED` for a 304 and `None` for a failed call; never collapse the
+  two. It writes no audit row: `bulk_metadata_audit.job_id` needs a job.
 - Both write audit rows, so Metadata History can revert them.
 - **Source Wall shows it.** `ci_provider` is a default, configurable, display-only column
   (never in `CI_FIELD_TO_XML`, which gates every edit). The *Browse folders / Tagged by X*

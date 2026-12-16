@@ -816,6 +816,20 @@ def _init_db_locked():
             )
         """)
 
+        # What the Metron refresh sweep (core/credit_backfill.py) last learned
+        # about an issue: the record's `modified` it looked at, and when. A
+        # record edit that changes nothing ComicInfo carries leaves the file
+        # (and so its Notes stamp) alone, and without this the changed-issues
+        # feed would re-offer it every night. Keyed on the Metron issue id, not
+        # a path: file_index is wiped by a rebuild and a file can move.
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS metron_issue_checks (
+                issue_id INTEGER PRIMARY KEY,
+                seen_modified TEXT,
+                checked_at REAL NOT NULL
+            )
+        """)
+
         # Create browse_cache table (cache pre-computed browse results)
         c.execute("""
             CREATE TABLE IF NOT EXISTS browse_cache (
@@ -13117,6 +13131,67 @@ def mark_reading_list_entries_queued(entry_ids):
     except Exception as e:
         app_logger.error(f"Failed to stamp last_queued_at: {e}")
         return 0
+
+
+def record_metron_issue_check(issue_id, seen_modified):
+    """Remember that the refresh sweep looked at this Metron record.
+
+    ``seen_modified`` is the record's ``modified`` as it was looked at; None (a
+    304, which carries none) keeps the stored one and only moves the time.
+
+    Never raises: a check we fail to record costs one repeated request.
+    """
+    parsed = _as_metron_id(issue_id)
+    if parsed is None:
+        return False
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return False
+            conn.execute(
+                "INSERT INTO metron_issue_checks (issue_id, seen_modified, checked_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(issue_id) DO UPDATE SET "
+                "seen_modified = COALESCE(excluded.seen_modified, seen_modified), "
+                "checked_at = excluded.checked_at",
+                (parsed, None if seen_modified is None else str(seen_modified), time.time()),
+            )
+            conn.commit()
+            return True
+    except Exception as e:
+        app_logger.error(f"Failed to record Metron issue check: {e}")
+        return False
+
+
+def get_metron_issue_checks(issue_ids):
+    """``{issue_id: (seen_modified, checked_at)}`` for the ids given.
+
+    Returns ``{}`` on failure: a check we cannot read must never hold a file
+    back, because the cost of that is a record nobody looks at again.
+    """
+    wanted = [i for i in (_as_metron_id(raw) for raw in issue_ids or []) if i is not None]
+    if not wanted:
+        return {}
+    found = {}
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return {}
+            chunk = 500
+            for start in range(0, len(wanted), chunk):
+                batch = wanted[start:start + chunk]
+                placeholders = ",".join("?" * len(batch))
+                rows = conn.execute(
+                    "SELECT issue_id, seen_modified, checked_at FROM metron_issue_checks "
+                    f"WHERE issue_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+                for row in rows:
+                    found[int(row[0])] = (row[1] or "", float(row[2] or 0))
+        return found
+    except Exception as e:
+        app_logger.error(f"Failed to read Metron issue checks: {e}")
+        return {}
 
 
 def mark_wanted_issue_queued(series_id, issue_number):
