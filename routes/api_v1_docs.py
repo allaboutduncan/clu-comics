@@ -65,7 +65,11 @@ ENDPOINTS = [
         "method": "GET",
         "path": "/api/v1/library/series",
         "summary": (
-            "List series under a publisher. Multi-volume series include a "
+            "List series under a publisher. In metadata mode there is one "
+            "item per volume of a series (series, publisher and the "
+            "ComicInfo Volume): each carries `volume`, blank for the files "
+            "that have none, to send back to /library/issues. In filesystem "
+            "mode multi-volume series include a "
             "`volumes` array of subfolder names; single-volume series omit "
             "it. `count` is the recursive total across all volumes. In "
             "filesystem mode the publisher folder must lie inside a library "
@@ -115,7 +119,7 @@ ENDPOINTS = [
         "params": [
             {"name": "series", "type": "str", "default": "—", "desc": "Required."},
             {"name": "publisher", "type": "str", "default": "—", "desc": "Required in filesystem mode."},
-            {"name": "volume", "type": "str", "default": "—", "desc": "Optional volume subfolder for nested series (filesystem mode)."},
+            {"name": "volume", "type": "str", "default": "—", "desc": "Filesystem mode: optional volume subfolder for nested series. Metadata mode: the `volume` of a /library/series item; sent (blank included) it lists that volume alone, left out it lists every volume."},
             {"name": "sort", "type": "str", "default": "alpha", "desc": "alpha | year | recent."},
             {"name": "mode", "type": "str", "default": "(saved)", "desc": "metadata | filesystem."},
             {"name": "page", "type": "int", "default": "1", "desc": "1-indexed."},

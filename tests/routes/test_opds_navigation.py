@@ -221,6 +221,84 @@ class TestIssues:
         assert query == {"series": ["Saga"], "publisher": ["Image"], "page": ["2"]}
 
 
+@pytest.fixture
+def volumes(tagged):
+    """Library/Open gains Batman (DC Comics): 1940 #1, 2016 #1 and #2, and one
+    file with no volume. (Library/Closed already holds an untagged Batman #1.)
+    """
+    for name, volume, number in (("Batman 1940 001.cbz", "1940", "1"),
+                                 ("Batman 2016 001.cbz", "2016", "1"),
+                                 ("Batman 2016 002.cbz", "2016", "2"),
+                                 ("Batman 003.cbz", None, "3"),
+                                 ("Batman v3 001.cbz", "3", "1")):
+        path = _cbz(os.path.join(tagged.open, name))
+        _index_file(path)
+        _tag(path, has_comicinfo=1, ci_series="Batman", ci_number=number,
+             ci_year="2017", ci_publisher="DC Comics", ci_volume=volume)
+    return tagged
+
+
+class TestSeriesVolumes:
+    def _series(self, client, headers):
+        return client.get("/opds/series", headers=headers,
+                          query_string={"publisher": "DC Comics"})
+
+    def _follow(self, client, headers, title):
+        href = _entries(self._series(client, headers))[title]["subsection"].get("href")
+        return href, client.get(_local(href), headers=headers)
+
+    def test_one_entry_per_volume(self, client, volumes, users):
+        entries = _entry_elements(self._series(client, users.reader))
+        assert set(entries) == {"Batman (1940)", "Batman (2016)", "Batman Vol. 3",
+                                "Batman (2017)"}
+        assert entries["Batman (2016)"].find(ATOM + "content").text == "2 issues"
+
+    def test_an_entry_lists_its_own_volume(self, client, volumes, users):
+        href, resp = self._follow(client, users.reader, "Batman (2016)")
+        assert parse_qs(urlsplit(href).query) == {
+            "series": ["Batman"], "publisher": ["DC Comics"], "volume": ["2016"]}
+        assert set(_entries(resp)) == {"Batman #1", "Batman #2"}
+        assert ET.fromstring(resp.data).find(ATOM + "title").text == "Batman (2016)"
+
+    def test_the_entry_without_a_volume_lists_only_untagged_files(self, client, volumes, users):
+        href, resp = self._follow(client, users.reader, "Batman (2017)")
+        assert parse_qs(urlsplit(href).query, keep_blank_values=True)["volume"] == [""]
+        assert set(_entries(resp)) == {"Batman #3"}
+
+    def test_no_volume_argument_lists_every_volume(self, client, volumes, users):
+        resp = client.get("/opds/issues", headers=users.reader,
+                          query_string={"series": "Batman", "publisher": "DC Comics"})
+        assert len(ET.fromstring(resp.data).findall(ATOM + "entry")) == 5
+
+    def test_paging_keeps_the_volume(self, client, volumes, users, monkeypatch):
+        import routes.opds as opds
+        monkeypatch.setattr(opds, "OPDS_PAGE_SIZE", 1)
+        resp = client.get("/opds/issues", headers=users.reader, query_string={
+            "series": "Batman", "publisher": "DC Comics", "volume": "2016"})
+        query = parse_qs(urlsplit(_feed_links(resp)["next"]).query)
+        assert query == {"series": ["Batman"], "publisher": ["DC Comics"],
+                         "volume": ["2016"], "page": ["2"]}
+
+    def test_two_volumes_have_different_feed_ids(self, client, volumes, users):
+        ids = {ET.fromstring(self._follow(client, users.reader, t)[1].data)
+               .find(ATOM + "id").text
+               for t in ("Batman (1940)", "Batman (2016)", "Batman (2017)")}
+        assert len(ids) == 3
+
+
+class TestSeriesTitle:
+    @pytest.mark.parametrize("args, expected", [
+        (("Batman", "2016", 2016), "Batman (2016)"),
+        (("Batman", "3", 2016), "Batman Vol. 3"),
+        (("Batman", "", 1989), "Batman (1989)"),
+        (("Batman", None, ""), "Batman"),
+        (("Batman", " 2016 "), "Batman (2016)"),
+    ])
+    def test_title(self, args, expected):
+        from routes.opds import series_title
+        assert series_title(*args) == expected
+
+
 class TestIssueTitle:
     @pytest.mark.parametrize("item, expected", [
         ({"series": "Saga", "number": "1", "title": "Chapter One"}, "Saga #1: Chapter One"),

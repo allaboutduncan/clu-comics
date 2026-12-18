@@ -215,3 +215,51 @@ def test_series_representative_path(library):
     from core.database import series_representative_path
     p = series_representative_path("Batman")
     assert p == "/data/DC/Batman/001.cbz"  # earliest issue number
+
+
+# ---- series are grouped by the ComicInfo volume ----
+
+@pytest.fixture
+def batman_volumes(db_connection):
+    """DC's Batman as four volumes plus one file with no <Volume>."""
+    c = db_connection
+    rows = [("1940", "1", "1940"), ("1940", "2", "1940"), ("2011", "1", "2011"),
+            ("2016", "1", "2016"), ("2016", "2", "2016"), (" 2016 ", "3", "2017"),
+            ("2025", "1", "2025"), (None, "1", "1989")]
+    for i, (volume, number, year) in enumerate(rows):
+        _seed(c, name=f"Batman {i}.cbz", path=f"/data/DC/Batman/{i}.cbz",
+              parent="/data/DC/Batman", ci_publisher="DC", ci_series="Batman",
+              ci_number=number, ci_year=year, ci_volume=volume)
+    return c
+
+
+def test_series_axis_is_one_entry_per_volume(batman_volumes):
+    from core.database import metadata_browse
+    r = metadata_browse("series", {"publisher": ["DC"]})
+    assert r["total"] == 5
+    # The untagged files first, then the volumes in order; a volume written
+    # with stray spaces is the same volume.
+    assert [(i["name"], i["volume"], i["count"]) for i in r["items"]] == [
+        ("Batman", "", 1), ("Batman", "1940", 2), ("Batman", "2011", 1),
+        ("Batman", "2016", 3), ("Batman", "2025", 1),
+    ]
+
+
+def test_volume_filter_lists_one_volume(batman_volumes):
+    from core.database import metadata_browse
+    r = metadata_browse("series", {"series": ["Batman"], "publisher": ["DC"],
+                                   "volume": "2016"})
+    assert r["level"] == "issue" and r["total"] == 3
+    assert {i["volume"] for i in r["items"]} == {"2016"}
+    assert [i["number"] for i in r["items"]] == ["1", "2", "3"]
+
+
+def test_blank_volume_filter_lists_only_the_untagged(batman_volumes):
+    from core.database import metadata_browse
+    r = metadata_browse("issue", {"series": ["Batman"], "volume": ""})
+    assert [i["path"] for i in r["items"]] == ["/data/DC/Batman/7.cbz"]
+
+
+def test_no_volume_filter_lists_every_volume(batman_volumes):
+    from core.database import metadata_browse
+    assert metadata_browse("issue", {"series": ["Batman"]})["total"] == 8

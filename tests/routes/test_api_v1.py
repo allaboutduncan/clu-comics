@@ -225,6 +225,34 @@ class TestLibrary:
         assert match["id"] == seeded_file["id"]
 
 
+    def test_metadata_series_are_split_by_volume(self, auth_headers, client, db_connection):
+        from core.database import invalidate_metadata_browser_cache
+        conn = get_db_connection()
+        for i, volume in enumerate(["1940", "2016", "2016", None]):
+            conn.execute(
+                "INSERT INTO file_index (name, path, type, size, parent, ci_series,"
+                " ci_number, ci_year, ci_publisher, ci_volume, has_comicinfo)"
+                " VALUES (?, ?, 'file', 1, '/data/DC/Batman', 'Batman', ?, '2016',"
+                " 'DC Comics', ?, 1)",
+                (f"Batman {i}.cbz", f"/data/DC/Batman/{i}.cbz", str(i), volume),
+            )
+        conn.commit()
+        conn.close()
+        invalidate_metadata_browser_cache()
+
+        series = client.get(
+            "/api/v1/library/series?mode=metadata&publisher=DC%20Comics",
+            headers=auth_headers).get_json()
+        assert [(i["volume"], i["count"]) for i in series["items"]] == [
+            ("", 1), ("1940", 1), ("2016", 2)]
+
+        url = "/api/v1/library/issues?mode=metadata&series=Batman&publisher=DC%20Comics"
+        assert client.get(url, headers=auth_headers).get_json()["total"] == 4
+        assert client.get(url + "&volume=2016", headers=auth_headers).get_json()["total"] == 2
+        untagged = client.get(url + "&volume=", headers=auth_headers).get_json()
+        assert [i["path"] for i in untagged["items"]] == ["/data/DC/Batman/3.cbz"]
+
+
 # =============================================================================
 # Issue detail / cover / download
 # =============================================================================

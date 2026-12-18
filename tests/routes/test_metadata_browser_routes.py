@@ -193,3 +193,31 @@ def test_series_cover_endpoint(client, seeded_library):
 def test_series_cover_missing_series_parameter(client):
     r = client.get("/api/metadata/series-cover")
     assert r.status_code == 400
+
+
+# ---- series are grouped by the ComicInfo volume ----
+
+@pytest.fixture
+def batman_volumes(db_connection):
+    for i, volume in enumerate(["1940", "2016", "2016", None]):
+        _seed_file(
+            db_connection, name=f"Batman {i}.cbz", path=f"/data/DC/Batman/{i}.cbz",
+            parent="/data/DC/Batman", ci_publisher="DC Comics", ci_series="Batman",
+            ci_number=str(i), ci_year="2016", ci_volume=volume,
+        )
+    return db_connection
+
+
+def test_browse_series_axis_splits_volumes(client, batman_volumes):
+    data = client.get("/api/metadata/browse?axis=series&publisher=DC+Comics").get_json()
+    assert [(i["volume"], i["count"]) for i in data["items"]] == [
+        ("", 1), ("1940", 1), ("2016", 2)]
+
+
+def test_browse_volume_narrows_the_issues(client, batman_volumes):
+    url = "/api/metadata/browse?axis=series&publisher=DC+Comics&series=Batman"
+    assert client.get(url).get_json()["total"] == 4
+    assert client.get(url + "&volume=2016").get_json()["total"] == 2
+    # A blank volume is a value: the files that have none.
+    untagged = client.get(url + "&volume=").get_json()
+    assert [i["path"] for i in untagged["items"]] == ["/data/DC/Batman/3.cbz"]

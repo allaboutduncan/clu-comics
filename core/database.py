@@ -8392,12 +8392,27 @@ def _metadata_prefix_clause(allowed_prefixes):
     return "(" + " OR ".join(ors) + ")", params
 
 
+# A series entry is (ci_series, ci_publisher, volume). The volume is trimmed
+# and NULL is folded into '', so "no volume" is one group and one filter value.
+_MB_VOLUME = "TRIM(COALESCE(ci_volume, ''))"
+
+
+def _mb_volume_order(volume):
+    """Sort key putting the volumes of one title in order: 1940, 2011, 2016."""
+    volume = str(volume or "")
+    return (int(volume) if volume.isdigit() else 0, volume.lower())
+
+
 def _build_metadata_where(filters, allowed_prefixes=None):
     """
     Build a SQL WHERE clause + params list from a filter dict.
 
     filters keys:
         publisher, series -> list[str] (scalar IN)
+        volume -> str, the ComicInfo <Volume> of one series entry. An absent
+            key means no restriction; a present one, '' included, is an exact
+            match on the trimmed column, so '' lists only the files that have
+            no volume (the untagged entry of a series, not every volume)
         year_from, year_to -> int/str (inclusive range on ci_year)
         search -> str (case-insensitive LIKE on name/ci_series/ci_title)
 
@@ -8430,6 +8445,10 @@ def _build_metadata_where(filters, allowed_prefixes=None):
         placeholders = ",".join("?" * len(cleaned))
         clauses.append(column + " IN (" + placeholders + ")")
         params.extend(cleaned)
+
+    if filters and filters.get("volume") is not None:
+        clauses.append(_MB_VOLUME + " = ?")
+        params.append(str(filters["volume"]).strip())
 
     if filters:
         yf = filters.get("year_from")
@@ -8509,7 +8528,12 @@ def metadata_browse(axis, filters, sort="alpha", offset=0, limit=50,
     nothing); it is part of the cache key so scoped users don't share aggregates.
 
     axis='publisher' -> grouped by ci_publisher (publisher tiles)
-    axis='series'    -> grouped by ci_series (series cards)
+    axis='series'    -> grouped by ci_series, ci_publisher and the ComicInfo
+                        volume (series cards): "Batman" 1940, 2011 and 2016
+                        are three entries, and the files of a series with no
+                        volume are one more, with volume ''. Each item carries
+                        `volume`; pass it back as filters['volume'] with
+                        `series` to list that entry's issues alone
     axis='year'      -> grouped by decade, or by year when year_from/year_to
                         already span a single decade; a `series` filter
                         forces issue rows.
@@ -8576,6 +8600,7 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
                 order = "CAST(ci_year AS INTEGER) DESC, ci_series COLLATE NOCASE, CAST(ci_number AS INTEGER)"
             c.execute(
                 "SELECT name, path, size, ci_title, ci_series, ci_number,"
+                " " + _MB_VOLUME + " AS volume,"
                 " ci_year, ci_publisher, has_comicinfo, ci_writer, ci_summary"
                 " FROM file_index " + where_sql +
                 " ORDER BY " + order + " LIMIT ? OFFSET ?",
@@ -8590,6 +8615,7 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
                     "title": r["ci_title"] or "",
                     "series": r["ci_series"] or "",
                     "number": r["ci_number"] or "",
+                    "volume": r["volume"] or "",
                     "year": r["ci_year"] or "",
                     "publisher": r["ci_publisher"] or "",
                     "has_comicinfo": r["has_comicinfo"],
@@ -8650,21 +8676,26 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
             where_sql, params = where_sql + l_sql, params + l_params
             c.execute(
                 "SELECT ci_series AS v, ci_publisher AS publisher,"
+                " " + _MB_VOLUME + " AS volume,"
                 " COUNT(*) AS n, MIN(CAST(ci_year AS INTEGER)) AS year,"
                 " MIN(path) AS cover_path"
                 " FROM file_index " + where_sql +
                 " AND ci_series IS NOT NULL AND TRIM(ci_series) != ''"
-                " GROUP BY ci_series, ci_publisher",
+                " GROUP BY ci_series, ci_publisher, " + _MB_VOLUME,
                 params,
             )
             rows = c.fetchall()
             total = len(rows)
+            def by_name(r):
+                return ((r["v"] or "").lower(), _mb_volume_order(r["volume"]),
+                        r["year"] or 0)
+
             order_key = {
-                "alpha": lambda r: ((r["v"] or "").lower(), r["year"] or 0),
+                "alpha": by_name,
                 "count": lambda r: -r["n"],
                 "year":  lambda r: -(r["year"] or 0),
                 "recent": lambda r: -(r["year"] or 0),
-            }.get(sort, lambda r: ((r["v"] or "").lower(), r["year"] or 0))
+            }.get(sort, by_name)
             rows = sorted(rows, key=order_key)
             sliced = rows[offset: offset + limit]
             items = [
@@ -8672,6 +8703,7 @@ def _metadata_browse_page(axis, filters, sort, offset, limit, allowed_prefixes):
                     "value": r["v"],
                     "name": r["v"],
                     "publisher": r["publisher"] or "",
+                    "volume": r["volume"] or "",
                     "count": r["n"],
                     "year": r["year"] or "",
                     "cover_path": r["cover_path"],
