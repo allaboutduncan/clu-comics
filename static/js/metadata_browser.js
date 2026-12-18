@@ -21,6 +21,9 @@
         // Drill-down filters (set by clicking group cards, not a sidebar)
         publisher: '',
         series: '',
+        // The ComicInfo volume of the series entry that was opened. null: no
+        // entry chosen (every volume); '': the files that have no volume.
+        volume: null,
         year_from: null,
         year_to: null,
         search: '',
@@ -55,6 +58,7 @@
         state.perPage = fromUrl || fromCookie || DEFAULT_PER_PAGE;
         state.publisher = p.get('publisher') || '';
         state.series = p.get('series') || '';
+        state.volume = (state.series && p.has('volume')) ? p.get('volume').trim() : null;
         const yf = p.get('year_from'); const yt = p.get('year_to');
         state.year_from = yf ? parseInt(yf, 10) : null;
         state.year_to = yt ? parseInt(yt, 10) : null;
@@ -75,6 +79,7 @@
         if (state.search) p.set('search', state.search);
         if (state.publisher) p.set('publisher', state.publisher);
         if (state.series) p.set('series', state.series);
+        if (state.series && state.volume != null) p.set('volume', state.volume);
         if (state.year_from != null) p.set('year_from', String(state.year_from));
         if (state.year_to != null) p.set('year_to', String(state.year_to));
         if (state.letter) p.set('letter', state.letter);
@@ -89,6 +94,7 @@
         p.set('sort', state.sort);
         if (state.publisher) p.set('publisher', state.publisher);
         if (state.series) p.set('series', state.series);
+        if (state.series && state.volume != null) p.set('volume', state.volume);
         if (state.year_from != null) p.set('year_from', String(state.year_from));
         if (state.year_to != null) p.set('year_to', String(state.year_to));
         if (state.search) p.set('search', state.search);
@@ -116,6 +122,15 @@
 
     // ------- Grid rendering -------
 
+    // One volume of a series: "Batman (2016)" when the volume is a year,
+    // "Batman Vol. 3" for any other, the bare name when there is none
+    // (routes/opds.py series_title is the feeds' copy).
+    function seriesLabel(name, volume) {
+        const v = String(volume == null ? '' : volume).trim();
+        if (/^\d{4}$/.test(v)) return `${name} (${v})`;
+        return v ? `${name} Vol. ${v}` : name;
+    }
+
     function renderBreadcrumb() {
         const root = document.getElementById('mbBreadcrumb');
         if (!root) return;
@@ -142,15 +157,16 @@
         } : null);
         if (state.publisher) {
             push(`Publisher: ${state.publisher}`, state.series
-                ? () => { state.series = ''; state.page = 1; state.letter = ''; reload(); }
+                ? () => { state.series = ''; state.volume = null; state.page = 1; state.letter = ''; reload(); }
                 : null);
         }
         if (state.series) {
-            push(`Series: ${state.series}`, null);
+            push(`Series: ${seriesLabel(state.series, state.volume)}`, null);
         }
         // Page header title = the current level (the icon is left alone).
         const title = document.getElementById('mbTitle');
-        const titleText = state.series || state.publisher || 'Library';
+        const titleText = (state.series && seriesLabel(state.series, state.volume))
+            || state.publisher || 'Library';
         if (title) {
             const span = title.querySelector('.clu-page-title-text');
             if (span) span.textContent = titleText;
@@ -161,6 +177,7 @@
     function clearDrilldown() {
         state.publisher = '';
         state.series = '';
+        state.volume = null;
         state.year_from = null;
         state.year_to = null;
         state.page = 1;
@@ -297,12 +314,17 @@
         const metaEl = clone.querySelector('.item-meta');
 
         const label = item.name || String(item.value);
-        nameEl.textContent = label;
-        nameEl.title = label;
+        // A series card is one volume of the series, and says which.
+        const shown = level === 'series' ? seriesLabel(label, item.volume) : label;
+        nameEl.textContent = shown;
+        nameEl.title = shown;
 
         const pieces = [`${item.count} issue${item.count === 1 ? '' : 's'}`];
         if (level === 'series' && item.publisher) pieces.unshift(item.publisher);
-        if (level === 'series' && item.year) pieces.push(String(item.year));
+        // The start year, unless the name already ends in it.
+        if (level === 'series' && item.year && String(item.year) !== String(item.volume || '')) {
+            pieces.push(String(item.year));
+        }
         metaEl.textContent = pieces.join(' · ');
 
         clone.querySelector('.info-button').style.display = 'none';
@@ -327,6 +349,7 @@
                 state.axis = 'series';
             } else if (level === 'series') {
                 state.series = label;
+                state.volume = item.volume || '';
             } else if (level === 'decade') {
                 state.year_from = item.value;
                 state.year_to = item.value + 9;

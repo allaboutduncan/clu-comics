@@ -297,6 +297,9 @@ def _parse_metadata_filters(args):
         v = args.get(key)
         if v:
             filters[key] = [v]
+    # A blank volume is a value: the files of a series that have none.
+    if "volume" in args:
+        filters["volume"] = (args.get("volume") or "").strip()
     for key in ("year_from", "year_to"):
         v = args.get(key)
         if v not in (None, ""):

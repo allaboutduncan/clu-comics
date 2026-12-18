@@ -617,6 +617,10 @@ def list_issues():
     filters = {"series": [series]}
     if publisher:
         filters["publisher"] = [publisher]
+    # A series item names its volume; sent back (blank included) it lists
+    # that entry alone. Left out, every volume of the series is listed.
+    if "volume" in request.args:
+        filters["volume"] = (volume or "").strip()
 
     result = metadata_browse(
         axis="issue",

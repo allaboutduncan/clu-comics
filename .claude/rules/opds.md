@@ -105,10 +105,15 @@ Things that look arbitrary and are not:
   (`/opds/publishers` → `/opds/series?publisher=` → `/opds/issues?series=`,
   all over `metadata_browse`, the query behind the web library). So they list
   `.cbz`/`.cbr` only, a CBR has no metadata until it is converted (the scanner
-  reads zips), and series are grouped on `(ci_series, ci_publisher)`: the
-  series link carries both, and an issue entry is titled `Series #Number:
-  Title` from the stored `<Number>` verbatim (a blank number is left out, never
-  a bare `#`). Folder browse still lists everything and titles by file name.
+  reads zips), and series are grouped on `(ci_series, ci_publisher,
+  ci_volume)`, so "Batman" 1940 and 2016 are two entries
+  (`series_title`: `Batman (2016)` for a year, `Batman Vol. 3` otherwise).
+  The series link carries all three, **the volume even when it is blank**: a
+  blank `volume` lists the files that have none, and a missing one lists every
+  volume (`'volume' in request.args`, never truthiness). `/library` and
+  `/api/v1/library/issues` read it the same way. An issue entry is titled
+  `Series #Number: Title` from the stored `<Number>` verbatim (a blank number
+  is left out, never a bare `#`). Folder browse still lists everything and titles by file name.
   Search results use the same entry builder, so a tagged result is titled from
   its ComicInfo too.
 - **`file_index.ci_summary` follows `ci_provider`'s contract**: NULL = not read

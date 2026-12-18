@@ -33,6 +33,11 @@ Things that look arbitrary and are not:
   metadata mode use). They list ``.cbz``/``.cbr`` only, and a CBR carries no
   metadata until it is converted, because the scanner reads zips. Folder
   browse still lists everything.
+- **A series entry is one volume** (series, publisher and the ComicInfo
+  ``<Volume>``): "Batman" 1940 and 2016 are two entries. The link to the
+  issues carries all three, the volume even when it is blank, because a blank
+  one names the files that have no volume and a missing one names every
+  volume.
 - **Fetching a page records no position.** Reader apps fetch pages ahead of the
   one on screen, so a fetch does not say where the reader is. The feed reports
   the saved position (``pse:lastRead``); it is written only by CLU's reader and
@@ -406,6 +411,20 @@ def issue_title(item):
     if subtitle and subtitle.lower() != series.lower():
         title += f': {subtitle}'
     return title
+
+
+def series_title(name, volume='', year=''):
+    """A series entry's title: ``Batman (2016)`` for a volume that is a year,
+    ``Batman Vol. 3`` for any other. With no volume, the start year of the
+    files tells it apart (``static/js/metadata_browser.js`` ``seriesLabel``
+    is the web library's copy of the volume half).
+    """
+    volume = str(volume or '').strip()
+    if volume.isdigit() and len(volume) == 4:
+        return f'{name} ({volume})'
+    if volume:
+        return f'{name} Vol. {volume}'
+    return f'{name} ({year})' if year else name
 
 
 def _issue_files(items):
@@ -1009,21 +1028,22 @@ def publishers():
 
 @opds_bp.route('/series')
 def series():
-    """Series, for one publisher (``?publisher=``) or for the whole library."""
+    """Series, for one publisher (``?publisher=``) or for the whole library.
+    One entry per volume of a series."""
     publisher = (request.args.get('publisher') or '').strip()
     page = _page_arg()
     filters = {'publisher': [publisher]} if publisher else {}
     items, total = _browse_page('series', filters, page)
 
     def href_for(item):
-        args = {'series': item['value']}
+        # The volume always: blank means the files that have none.
+        args = {'series': item['value'], 'volume': item.get('volume') or ''}
         if item.get('publisher'):
             args['publisher'] = item['publisher']
         return url_for('opds.issues', _external=True, **args)
 
     def title_for(item):
-        # The start year tells two volumes of one title apart.
-        return f"{item['name']} ({item['year']})" if item.get('year') else item['name']
+        return series_title(item['name'], item.get('volume'), item.get('year'))
 
     args = {'publisher': publisher} if publisher else {}
     return _feed_response(
@@ -1040,8 +1060,9 @@ def series():
 
 @opds_bp.route('/issues')
 def issues():
-    """The issues of one series (``?series=``, optionally ``&publisher=``), in
-    issue order."""
+    """The issues of one series (``?series=``, optionally ``&publisher=`` and
+    ``&volume=``), in issue order. A blank ``volume`` lists the files with no
+    volume; without the argument every volume is listed."""
     series_name = (request.args.get('series') or '').strip()
     publisher = (request.args.get('publisher') or '').strip()
     if not series_name:
@@ -1053,13 +1074,20 @@ def issues():
     if publisher:
         filters['publisher'] = [publisher]
         args['publisher'] = publisher
+    volume = None
+    if 'volume' in request.args:
+        volume = request.args['volume'].strip()
+        filters['volume'] = volume
+        args['volume'] = volume
     items, total = _browse_page('issue', filters, page)
 
     parent_args = {'publisher': publisher} if publisher else {}
     response = _feed_response(
         _file_entries(_issue_files(items)),
-        feed_id=generate_feed_id('/opds/issues?' + publisher + '/' + series_name),
-        feed_title=series_name,
+        feed_id=generate_feed_id(
+            '/opds/issues?' + publisher + '/' + series_name
+            + ('' if volume is None else '/' + volume)),
+        feed_title=series_title(series_name, volume),
         updated=get_timestamp(),
         start_url=url_for('opds.root', _external=True),
         self_url=url_for('opds.issues', _external=True, **args),
