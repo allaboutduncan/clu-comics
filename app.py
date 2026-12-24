@@ -6453,7 +6453,7 @@ def save_recommendations_config():
         )
         set_user_preference(
             "rec_model",
-            data.get("recModel", "gemini-2.0-flash"),
+            data.get("recModel", "gemini-3.6-flash"),
             category="personalization",
         )
         set_user_preference(
@@ -6579,7 +6579,7 @@ def config_page():
         rec_enabled=get_user_preference("rec_enabled", default=True),
         rec_provider=get_user_preference("rec_provider", default="gemini"),
         rec_api_key=get_user_preference("rec_api_key", default=""),
-        rec_model=get_user_preference("rec_model", default="gemini-2.0-flash"),
+        rec_model=get_user_preference("rec_model", default="gemini-3.6-flash"),
         rec_base_url=get_user_preference("rec_base_url", default=""),
         # The SITE DEFAULT, not this owner's personal layout — read the global
         # preference directly rather than via get_dashboard_order(), which now
@@ -7476,7 +7476,7 @@ def api_recommendations():
         )
         api_key = data.get("api_key") or get_user_preference("rec_api_key", default="")
         model = data.get("model") or get_user_preference(
-            "rec_model", default="gemini-2.0-flash"
+            "rec_model", default="gemini-3.6-flash"
         )
         # Never read from the request body: this route is not owner-only, and
         # a caller-supplied URL would let anyone aim the server at any host.
