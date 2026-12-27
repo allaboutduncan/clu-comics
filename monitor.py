@@ -759,7 +759,11 @@ class DownloadCompleteHandler(FileSystemEventHandler):
                         continue
                     kept.append(d)
                 dirs[:] = kept
-                for file in files:
+                # Sorted, so a .cbr is handled before a .cbz of the same name
+                # and still finds it beside itself (_cbr_to_comic). ext4 lists
+                # in hash order: taken first, the .cbz was moved away and the
+                # .cbr converted into a second "<name> (1).cbz".
+                for file in sorted(files):
                     file_path = os.path.join(root, file)
                     if is_hidden(file_path):
                         continue
