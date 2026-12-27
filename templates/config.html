@@ -3798,6 +3798,11 @@
         ]
     };
 
+    // Models CLU used to suggest and the provider has retired. They still count
+    // as suggestions below, so one left in the field is replaced on a provider
+    // switch instead of being kept as if it were hand-typed.
+    const REC_RETIRED_MODELS = {{ rec_retired_models | default([]) | tojson }};
+
     // isInit: on page load keep the saved model as-is. On a provider switch,
     // replace the model only when it is another provider's suggestion -- a
     // hand-typed name is left alone.
@@ -3818,8 +3823,9 @@
 
         if (isInit !== true) {
             const current = modelInput.value.trim();
-            const isSuggestion = Object.values(REC_MODEL_SUGGESTIONS)
-                .some(list => list.some(m => m.value === current));
+            const isSuggestion = REC_RETIRED_MODELS.includes(current.toLowerCase())
+                || Object.values(REC_MODEL_SUGGESTIONS)
+                    .some(list => list.some(m => m.value === current));
             if (!current || isSuggestion) {
                 modelInput.value = models.length ? models[0].value : '';
             }
