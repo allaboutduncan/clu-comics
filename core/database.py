@@ -13889,6 +13889,49 @@ class SeriesFolderInUse(Exception):
     """A manual mapping would assign another series' destination."""
 
 
+def _folder_key(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _series_mapped_to_folder(conn, path, exclude_id):
+    """The first series row other than ``exclude_id`` mapped to ``path``.
+
+    ``id IS NOT ?`` and not ``id != ?``: with no id to exclude, ``!= NULL``
+    matches nothing and every mapped folder would read as free.
+    """
+    conn.create_function("folder_key", 1, _folder_key)
+    return conn.execute(
+        """
+        SELECT id, name FROM series
+        WHERE id IS NOT ? AND mapped_path IS NOT NULL AND mapped_path != ''
+          AND folder_key(mapped_path) = ?
+        ORDER BY id LIMIT 1
+        """,
+        (exclude_id, _folder_key(path)),
+    ).fetchone()
+
+
+def find_series_mapped_to_folder(path, exclude_id=None):
+    """``{id, name}`` of a series row other than ``exclude_id`` that is mapped
+    to ``path``, or ``None`` (also on error).
+
+    A read for wording a refusal before anything is written.
+    ``save_series_mapping(protect_destination=True)`` asks again inside its
+    write transaction, and that answer is the one that counts.
+    """
+    if not path:
+        return None
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return None
+            row = _series_mapped_to_folder(conn, path, exclude_id)
+            return {"id": row[0], "name": row[1]} if row else None
+    except Exception as e:
+        app_logger.error(f"Failed to look up the series mapped to {path}: {e}")
+        return None
+
+
 def save_series_mapping(series_data, mapped_path, cover_image=None, *, protect_destination=False):
     """
     Save a Metron series with its local directory mapping.
@@ -13916,14 +13959,7 @@ def save_series_mapping(series_data, mapped_path, cover_image=None, *, protect_d
             # subscriptions to the same empty destination cannot both claim it.
             conn.execute("BEGIN IMMEDIATE")
 
-            def path_key(path):
-                return os.path.normcase(os.path.normpath(path))
-
-            conn.create_function("path_key", 1, path_key)
-            if c.execute("""
-                SELECT 1 FROM series WHERE id != ? AND mapped_path IS NOT NULL
-                    AND mapped_path != '' AND path_key(mapped_path) = ? LIMIT 1
-            """, (series_data["id"], path_key(mapped_path))).fetchone():
+            if _series_mapped_to_folder(conn, mapped_path, series_data.get("id")):
                 raise SeriesFolderInUse("This folder is mapped to another series")
 
         # Extract publisher_id — handle both nested {"publisher": {"id": ...}} (API

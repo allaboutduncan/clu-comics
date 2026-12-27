@@ -1086,7 +1086,9 @@
     }
 
     // options.path maps onto an existing folder instead of the typed one;
-    // options.force creates the typed folder although the series has another.
+    // options.force creates the typed folder although the series has another;
+    // options.replaceMetadata is the answer to "this folder's cvinfo names
+    // another series" (#917), asked below and never assumed.
     async function confirmSubscribe(options) {
         const opts = options || {};
         const path = (opts.path || document.getElementById('subscribePath').value).trim();
@@ -1110,7 +1112,11 @@
             const resp = await fetch('/api/series/{{ series.id }}/subscribe', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: path, force: !!opts.force })
+                body: JSON.stringify({
+                    path: path,
+                    force: !!opts.force,
+                    replace_metadata: !!opts.replaceMetadata
+                })
             });
             const data = await resp.json();
 
@@ -1119,6 +1125,16 @@
             } else if (resp.status === 409 && data.conflict) {
                 showSubscribeConflict(data);
                 restore();
+            } else if (resp.status === 409 && data.can_replace) {
+                restore();
+                const ok = await CLU.confirm({
+                    title: 'Replace folder metadata',
+                    message: data.error + '.',
+                    detail: 'No series is mapped to this folder. Mapping this series to it ' +
+                        'rewrites those files for this series. The comics in the folder are not changed.',
+                    confirmText: 'Replace and map'
+                });
+                if (ok) confirmSubscribe({ ...opts, path: path, replaceMetadata: true });
             } else {
                 CLU.toast('Error: ' + data.error, 'error');
                 restore();
