@@ -985,6 +985,32 @@ def test_existing_cbz_in_watch_skips_conversion(converting_handler):
     assert os.path.exists(_moved_path(target, "Series 013 (2024).cbr"))
 
 
+def test_existing_cbz_skips_conversion_in_any_listing_order(converting_handler, monkeypatch):
+    """The sweep must not depend on the order the filesystem lists WATCH in.
+
+    ext4 lists a directory in hash order, so the .cbz could be handled (and
+    moved away) before its .cbr, which then saw no sibling and was converted
+    into a second "Series 014 (2024) (1).cbz".
+    """
+    import monitor
+
+    h, watch, target, calls = converting_handler
+    _write(os.path.join(watch, "Series 014 (2024).cbr"))
+    _write(os.path.join(watch, "Series 014 (2024).cbz"), b"already-there")
+    real_walk = os.walk
+
+    def reversed_walk(top, *args, **kwargs):
+        for root, dirs, files in real_walk(top, *args, **kwargs):
+            yield root, dirs, sorted(files, reverse=True)
+
+    monkeypatch.setattr(monitor.os, "walk", reversed_walk)
+
+    h.reconcile_directory()
+
+    assert calls == [], "must not convert a .cbr whose .cbz was beside it"
+    assert os.path.exists(_moved_path(target, "Series 014 (2024).cbr"))
+
+
 def test_move_file_does_not_convert(converting_handler):
     """_move_file only moves. A conversion there is the #870 race again."""
     h, watch, target, calls = converting_handler
