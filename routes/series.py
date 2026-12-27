@@ -31,9 +31,11 @@ from models import metron
 import core.app_state as app_state
 from core.app_logging import app_logger
 from core.filename_chars import load_char_map
+from core.series_home import destination_names_other_series
 from helpers.collection import match_issues_to_collection
 from core.database import (
     get_series_by_id,
+    SeriesFolderInUse,
     get_issues_for_series,
     save_issues_bulk,
     update_series_sync_time,
@@ -1453,11 +1455,14 @@ def map_series(series_id):
         return jsonify({"error": refusal[0]}), refusal[1]
 
     try:
+        if destination_names_other_series(series_data, mapped_path):
+            raise SeriesFolderInUse("This folder contains metadata for another series")
+
         publisher = series_data.get("publisher")
         if publisher and isinstance(publisher, dict):
             save_publisher(publisher.get("id"), publisher.get("name"))
 
-        success = save_series_mapping(series_data, mapped_path)
+        success = save_series_mapping(series_data, mapped_path, protect_destination=True)
 
         if success:
             # Create cvinfo file with available metadata (mirrors subscribe flow).
@@ -1491,6 +1496,8 @@ def map_series(series_id):
         else:
             return jsonify({"error": "Failed to save mapping"}), 500
 
+    except SeriesFolderInUse as e:
+        return jsonify({"success": False, "error": str(e)}), 409
     except Exception as e:
         app_logger.error(f"Error mapping series {series_id}: {e}")
         return jsonify({"error": str(e)}), 500
@@ -1672,10 +1679,14 @@ def subscribe_series(series_id):
             if conflict:
                 return jsonify(conflict), 409
 
+        if destination_names_other_series(series, path):
+            raise SeriesFolderInUse("This folder contains metadata for another series")
+
         os.makedirs(path, exist_ok=True)
         app_logger.info(f"Created folder for subscription: {path}")
 
-        save_series_mapping(series, path)
+        if not save_series_mapping(series, path, protect_destination=True):
+            return jsonify({"success": False, "error": "Failed to save mapping"}), 500
         app_logger.info(f"Subscribed series {series_id} to {path}")
 
         # Background: pre-populate the GetComics scrape index for this series
@@ -1716,6 +1727,9 @@ def subscribe_series(series_id):
         )
 
         return jsonify({"success": True, "path": path})
+    except SeriesFolderInUse as e:
+        # Not the retryable #796 conflict: force never transfers ownership.
+        return jsonify({"success": False, "error": str(e)}), 409
     except Exception as e:
         app_logger.error(f"Error subscribing series {series_id}: {e}")
         return jsonify({"success": False, "error": str(e)}), 500

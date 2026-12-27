@@ -54,6 +54,29 @@ def _as_int(value):
         return None
 
 
+def destination_names_other_series(series, path):
+    """Only comparable provider IDs are evidence, never names or a missing ID."""
+    if not os.path.isdir(path):
+        return False
+
+    from models.comicvine import find_cvinfo_in_folder, parse_cvinfo_ids
+    from models.series_json import read_series_json
+
+    cv_id, metron_id = _as_int(series.get("cv_id")), _as_int(series.get("id"))
+
+    def conflicts(stored_cv, stored_metron):
+        return bool((stored_cv and cv_id and stored_cv != cv_id) or
+                    (stored_metron and metron_id and stored_metron != metron_id))
+
+    cvinfo = find_cvinfo_in_folder(path)
+    if cvinfo and conflicts(*parse_cvinfo_ids(cvinfo)):
+        return True
+    sidecar = read_series_json(path)
+    metadata = sidecar.get("metadata") if isinstance(sidecar, dict) else None
+    return (isinstance(metadata, dict) and
+            conflicts(_as_int(metadata.get("comicid")), _as_int(metadata.get("metron_id"))))
+
+
 def find_existing_series_home(series, requested_path):
     """The folder ``series`` (a ``get_series_by_id`` row) already has, if it
     is not ``requested_path``.

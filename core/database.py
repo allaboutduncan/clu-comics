@@ -13885,7 +13885,11 @@ def update_publisher_logo(publisher_id, logo_path):
 # =============================================================================
 
 
-def save_series_mapping(series_data, mapped_path, cover_image=None):
+class SeriesFolderInUse(Exception):
+    """A manual mapping would assign another series' destination."""
+
+
+def save_series_mapping(series_data, mapped_path, cover_image=None, *, protect_destination=False):
     """
     Save a Metron series with its local directory mapping.
 
@@ -13893,16 +13897,34 @@ def save_series_mapping(series_data, mapped_path, cover_image=None):
         series_data: Dictionary with series data from Metron API
         mapped_path: Local directory path to map to
         cover_image: Optional cover image URL from first issue
+        protect_destination: Reject a folder already mapped to another series
+            (manual subscribe/map). Raise SeriesFolderInUse on conflict.
 
     Returns:
         True if successful, False otherwise
     """
+    conn = None
     try:
         conn = get_db_connection()
         if not conn:
             return False
 
         c = conn.cursor()
+
+        if protect_destination:
+            # One write transaction for the check and upsert: two simultaneous
+            # subscriptions to the same empty destination cannot both claim it.
+            conn.execute("BEGIN IMMEDIATE")
+
+            def path_key(path):
+                return os.path.normcase(os.path.normpath(path))
+
+            conn.create_function("path_key", 1, path_key)
+            if c.execute("""
+                SELECT 1 FROM series WHERE id != ? AND mapped_path IS NOT NULL
+                    AND mapped_path != '' AND path_key(mapped_path) = ? LIMIT 1
+            """, (series_data["id"], path_key(mapped_path))).fetchone():
+                raise SeriesFolderInUse("This folder is mapped to another series")
 
         # Extract publisher_id — handle both nested {"publisher": {"id": ...}} (API
         # model dump) and flat "publisher_id" (DB row from get_series_by_id)
@@ -13974,16 +13996,20 @@ def save_series_mapping(series_data, mapped_path, cover_image=None):
         )
 
         conn.commit()
-        conn.close()
 
         app_logger.info(
             f"Saved series mapping: {series_data.get('name')} -> {mapped_path}"
         )
         return True
 
+    except SeriesFolderInUse:
+        raise
     except Exception as e:
         app_logger.error(f"Failed to save series mapping: {e}")
         return False
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def upsert_publisher_by_name(name, publisher_id=None):
