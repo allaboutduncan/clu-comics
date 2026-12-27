@@ -399,3 +399,26 @@ class TestSeriesSubscription:
         """Nonexistent series returns False."""
         from core.database import get_series_subscription
         assert get_series_subscription(99999) is False
+
+
+class TestReadingListBadgeLinksToItsList:
+    """The dashboard card's reading-list badge is a link to that list."""
+
+    @staticmethod
+    def _js():
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        return (root / "static" / "js" / "collection.js").read_text(encoding="utf-8")
+
+    def test_badge_is_an_anchor_to_the_list(self):
+        js = self._js()
+        assert "CLU.url('/reading-lists/' + listId)" in js
+        assert 'data-dash-action="follow-link"' in js
+
+    def test_badge_click_does_not_open_the_reader(self):
+        # The nearest [data-dash-action] wins, so the badge needs a case of its
+        # own: the handler's default returns before it claims the click.
+        js = self._js()
+        handler = js[js.index("function onDashboardClick"):]
+        handler = handler[:handler.index("document.addEventListener('click', onDashboardClick)")]
+        assert "case 'follow-link':" in handler
