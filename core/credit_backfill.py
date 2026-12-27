@@ -192,8 +192,8 @@ def _changed_tags(existing: Dict[str, Any], metadata: Dict[str, Any]) -> List[st
     fresh = read_comicinfo_xml(generate_comicinfo_xml(metadata)) or {}
     changed = []
     for tag, value in fresh.items():
-        # Only what Metron itself supplied: the writer defaults LanguageISO and
-        # Manga, and a default is not a change to the record.
+        # Only what Metron itself supplied: the writer defaults manga
+        # and a default is not a change to the record.
         if tag == "Notes" or metadata.get(tag) in (None, ""):
             continue
         new = str(value if value is not None else "").strip()

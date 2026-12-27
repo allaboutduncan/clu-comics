@@ -3778,7 +3778,7 @@
         gemini: [
             { value: 'gemini-3-flash', text: 'Gemini 3 Flash (Latest)' },
             { value: 'gemini-2.5-pro', text: 'Gemini 2.5 Pro' },
-            { value: 'gemini-2.0-flash', text: 'Gemini 2.0 Flash' }
+            { value: 'gemini-3.6-flash', text: 'Gemini 3.6 Flash' }
         ],
         openai: [
             { value: 'gpt-4.1', text: 'GPT-4.1 (Smartest)' },
@@ -3797,6 +3797,11 @@
             { value: 'gemma2', text: 'Gemma 2 9B' }
         ]
     };
+
+    // Models CLU used to suggest and the provider has retired. They still count
+    // as suggestions below, so one left in the field is replaced on a provider
+    // switch instead of being kept as if it were hand-typed.
+    const REC_RETIRED_MODELS = {{ rec_retired_models | default([]) | tojson }};
 
     // isInit: on page load keep the saved model as-is. On a provider switch,
     // replace the model only when it is another provider's suggestion -- a
@@ -3818,8 +3823,9 @@
 
         if (isInit !== true) {
             const current = modelInput.value.trim();
-            const isSuggestion = Object.values(REC_MODEL_SUGGESTIONS)
-                .some(list => list.some(m => m.value === current));
+            const isSuggestion = REC_RETIRED_MODELS.includes(current.toLowerCase())
+                || Object.values(REC_MODEL_SUGGESTIONS)
+                    .some(list => list.some(m => m.value === current));
             if (!current || isSuggestion) {
                 modelInput.value = models.length ? models[0].value : '';
             }

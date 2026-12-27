@@ -69,8 +69,8 @@ class TestBasics:
 
     def test_generate_empty_data(self):
         root = gen({})
-        # Only the two unconditional defaults
-        assert {c.tag for c in root} == {"LanguageISO", "Manga"}
+        # Only the one unconditional default
+        assert {c.tag for c in root} == {"Manga"}
 
     def test_omits_none_values(self):
         xml_bytes = generate_comicinfo_xml(
@@ -186,10 +186,19 @@ class TestNumericRobustness:
 
 class TestDefaults:
 
-    def test_language_and_manga_defaults(self):
+    def test_manga_default_and_no_language_default(self):
         root = gen({"Series": "X"})
-        assert root.find("LanguageISO").text == "en"
+        assert root.find("LanguageISO") is None
         assert root.find("Manga").text == "No"
+
+    def test_missing_language_keeps_existing_on_merge(self):
+        # Re-tagging with no language shouldn't wipe the one already there.
+        from core.comicinfo import merge_comicinfo_bytes
+        new = generate_comicinfo_xml({"Series": "Supercomic"})
+        old = (b"<ComicInfo><Series>Supercomic</Series>"
+            b"<LanguageISO>es</LanguageISO></ComicInfo>")
+        root = ET.fromstring(merge_comicinfo_bytes(new, old))
+        assert root.find("LanguageISO").text == "es"
 
     def test_explicit_values_win(self):
         root = gen({"Series": "X", "Manga": "YesAndRightToLeft", "LanguageISO": "ja"})

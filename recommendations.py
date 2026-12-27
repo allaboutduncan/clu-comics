@@ -56,6 +56,25 @@ def extract_series_from_path(path):
 
 # A local OpenAI-compatible server (Ollama, LM Studio, LocalAI, llama.cpp).
 # These ignore the API key, but the openai client refuses an empty one.
+# The Gemini model used when none is configured. One constant, so the settings
+# page, the save route and the recommendations route cannot disagree.
+DEFAULT_MODEL = "gemini-3.6-flash"
+
+# Models CLU once defaulted to or suggested that the provider no longer serves.
+# The settings form always posts the model field, so an install that saved
+# Settings while one of these was the default has it stored as an explicit
+# value, and a changed default alone never reaches it.
+RETIRED_MODELS = frozenset({"gemini-2.0-flash"})
+
+
+def resolve_model(model):
+    """Map a retired model ID to the current default. Anything else, a blank
+    included (a local provider falls back to OPENAI_MODEL), is returned as is."""
+    if isinstance(model, str) and model.strip().lower() in RETIRED_MODELS:
+        return DEFAULT_MODEL
+    return model
+
+
 LOCAL_PROVIDER = "local"
 LOCAL_PLACEHOLDER_API_KEY = "local"
 # Local models are slow on modest hardware. Stay under gunicorn's 120s worker
