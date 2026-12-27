@@ -4956,9 +4956,18 @@ async function loadOnTheStackSwiper() {
             // reading list rather than a series subscription.
             const listName = CLU.escapeHtml(item.reading_list_name);
             const fileName = CLU.escapeHtml(item.file_name);
-            const listBadge = item.source === 'reading_list'
-                ? `<span class="badge bg-warning text-dark mt-1 text-truncate mw-100 d-inline-block" title="${listName}"><i class="bi bi-journal-bookmark me-1"></i>${listName}</span>`
-                : '';
+            // The badge links to its list. It is a real <a> (middle-click and
+            // "open in new tab" work), and data-dash-action="follow-link"
+            // keeps the click from also opening the reader via the card.
+            const badgeClass = 'badge bg-warning text-dark mt-1 text-truncate mw-100 d-inline-block';
+            const badgeInner = `<i class="bi bi-journal-bookmark me-1"></i>${listName}`;
+            const listId = Number(item.reading_list_id);
+            let listBadge = '';
+            if (item.source === 'reading_list') {
+                listBadge = Number.isInteger(listId) && listId > 0
+                    ? `<a class="${badgeClass} text-decoration-none" href="${CLU.escapeHtml(CLU.url('/reading-lists/' + listId))}" data-dash-action="follow-link" title="${listName}">${badgeInner}</a>`
+                    : `<span class="${badgeClass}" title="${listName}">${badgeInner}</span>`;
+            }
             return `
             <div class="swiper-slide">
                 <div class="dashboard-card has-thumbnail" data-path="${CLU.escapeHtml(item.file_path)}"
@@ -5342,6 +5351,10 @@ function onDashboardClick(event) {
             break;
         case 'mark-unread':
             markAsUnread(d.path);
+            break;
+        case 'follow-link':
+            // A real <a> inside a card: the browser navigates; matching here
+            // only stops the card's own action from firing as well.
             break;
         default:
             return;
