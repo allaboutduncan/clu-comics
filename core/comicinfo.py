@@ -896,7 +896,7 @@ def generate_comicinfo_xml(issue_data) -> bytes:
     add("AgeRating", issue_data.get("AgeRating"))
 
     # ComicRack likes LanguageISO, e.g. 'en'
-    add("LanguageISO", issue_data.get("LanguageISO") or "en")
+    add("LanguageISO", issue_data.get("LanguageISO"))
 
     # via float() so a provider's "24.0" survives as 24 instead of being dropped
     if issue_data.get("PageCount"):
