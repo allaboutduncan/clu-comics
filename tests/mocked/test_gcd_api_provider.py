@@ -490,3 +490,130 @@ class TestHelperFunctions:
         from models.providers.gcd_api_provider import GCDApiProvider
         assert "API" in GCDApiProvider.display_name
         assert "Grand Comics Database" in GCDApiProvider.display_name
+
+
+class TestLanguageAndIssueId:
+    """Regression tests for #909: GCD API tagging hardcoded LanguageISO
+    to 'en' and dropped the issue ID from Web/Notes."""
+
+    def _make_provider(self):
+        from models.providers.gcd_api_provider import GCDApiProvider
+        from models.providers.base import ProviderCredentials
+        creds = ProviderCredentials(username="testuser", password="testpass")
+        return GCDApiProvider(credentials=creds)
+
+    @patch("models.gcd_api.GCDApiClient")
+    def test_spanish_series_keeps_language_and_issue_id(self, mock_client_cls):
+        # The exact example from #909: "Supercomic" (Mexico, 1967),
+        # GCD series 30430, issue #126, GCD issue id 1018453. The issue
+        # detail response carries no 'id' field.
+        mock_client = MagicMock()
+        mock_client.get_series.return_value = {
+            "api_url": "https://www.comics.org/api/series/30430/",
+            "name": "Supercomic",
+            "year_began": 1967,
+            "country": "mx",
+            "language": "es",
+            "publisher": "https://www.comics.org/api/publisher/1/",
+            "active_issues": ["https://www.comics.org/api/issue/1018453/"],
+            "issue_descriptors": ["126"],
+        }
+        mock_client.search_issue.return_value = [{
+            "api_url": "https://www.comics.org/api/issue/1018453/",
+            "series": "https://www.comics.org/api/series/30430/",
+            "descriptor": "126",
+            "variant_of": None,
+        }]
+        mock_client.get_issue.return_value = {
+            "descriptor": "126",
+            "series": "https://www.comics.org/api/series/30430/",
+            "story_set": [],
+        }
+        mock_client_cls.return_value = mock_client
+
+        provider = self._make_provider()
+        provider._client_instance = mock_client
+
+        metadata = provider.get_issue_metadata("30430", "126")
+        assert metadata["LanguageISO"] == "es"
+        assert metadata["Web"] == "https://www.comics.org/issue/1018453/"
+        assert "Issue ID: 1018453" in metadata["Notes"]
+
+    @patch("models.gcd_api.GCDApiClient")
+    def test_unknown_language_is_omitted_not_defaulted_to_english(self, mock_client_cls):
+        mock_client = MagicMock()
+        mock_client.get_issue.return_value = {
+            "descriptor": "126",
+            "series": "https://www.comics.org/api/series/30430/",
+            "story_set": [],
+        }
+        # Series detail with no language field at all.
+        mock_client.get_series.return_value = {
+            "name": "Supercomic",
+            "year_began": 1967,
+        }
+        mock_client_cls.return_value = mock_client
+
+        provider = self._make_provider()
+        provider._client_instance = mock_client
+
+        metadata = provider.get_issue_metadata_by_id(1018453)
+        assert "LanguageISO" not in metadata
+        assert metadata["Web"] == "https://www.comics.org/issue/1018453/"
+        assert "Issue ID: 1018453" in metadata["Notes"]
+
+    @patch("models.gcd_api.GCDApiClient")
+    def test_english_series_still_writes_en(self, mock_client_cls):
+        series = dict(SAMPLE_SERIES, language="en", country="us")
+        issue = dict(SAMPLE_ISSUE)
+        issue.pop("id", None)
+        issue.pop("api_url", None)
+        mock_client = MagicMock()
+        mock_client.get_series.return_value = series
+        mock_client.search_issue.return_value = [SAMPLE_ISSUE_SEARCH_RESULT]
+        mock_client.get_issue.return_value = issue
+        mock_client_cls.return_value = mock_client
+
+        provider = self._make_provider()
+        provider._client_instance = mock_client
+
+        metadata = provider.get_issue_metadata("70876", "1")
+        assert metadata["LanguageISO"] == "en"
+        assert metadata["Web"] == "https://www.comics.org/issue/100001/"
+        assert "Issue ID: 100001" in metadata["Notes"]
+
+    @patch("models.gcd_api.GCDApiClient")
+    def test_to_comicinfo_fallback_keeps_language_and_issue_id(self, mock_client_cls):
+        # Force the to_comicinfo fallback: the series+number lookup finds
+        # nothing, so it fetches the issue directly by ID.
+        mock_client = MagicMock()
+        mock_client.get_series.return_value = {
+            "name": "Supercomic",
+            "year_began": 1967,
+            "country": "mx",
+            "language": "es",
+            "active_issues": [],
+            "issue_descriptors": [],
+        }
+        mock_client.search_issue.return_value = []
+        mock_client.get_issue.return_value = {
+            "descriptor": "126",
+            "series": "https://www.comics.org/api/series/30430/",
+            "story_set": [],
+        }
+        mock_client_cls.return_value = mock_client
+
+        provider = self._make_provider()
+        provider._client_instance = mock_client
+
+        from models.providers.base import IssueResult, ProviderType
+        issue_result = IssueResult(
+            provider=ProviderType.GCD_API,
+            id="1018453",
+            series_id="30430",
+            issue_number="126",
+        )
+        metadata = provider.to_comicinfo(issue_result)
+        assert metadata["LanguageISO"] == "es"
+        assert metadata["Web"] == "https://www.comics.org/issue/1018453/"
+        assert "Issue ID: 1018453" in metadata["Notes"]

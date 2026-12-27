@@ -406,7 +406,7 @@ class GCDApiProvider(BaseProvider):
             if not issue:
                 return None
 
-            return self._build_comicinfo_from_api(issue, series)
+            return self._build_comicinfo_from_api(issue, series, target_issue_id)
         except Exception as e:
             app_logger.error(f"GCD API get_issue_metadata failed: {e}")
             return None
@@ -433,13 +433,15 @@ class GCDApiProvider(BaseProvider):
                 series_id = _extract_id_from_url(series_ref) if isinstance(series_ref, str) else None
             series = (client.get_series(int(series_id)) if series_id else None) or {}
 
-            return self._build_comicinfo_from_api(issue, series)
+            return self._build_comicinfo_from_api(issue, series, issue_id)
         except Exception as e:
             app_logger.error(f"GCD API get_issue_metadata_by_id failed: {e}")
             return None
 
-    def _build_comicinfo_from_api(self, issue: Dict, series: Dict) -> Dict[str, Any]:
+    def _build_comicinfo_from_api(self, issue: Dict, series: Dict, issue_id=None) -> Dict[str, Any]:
         """Build ComicInfo-compatible dict from API issue and series responses."""
+        # The issue response doesn't include an id, so fall back to the one the caller already resolved.
+        issue_id = str(issue.get('id') or _extract_id_from_url(issue.get('api_url')) or issue_id or '')
         writers = []
         pencillers = []
         inkers = []
@@ -578,9 +580,13 @@ class GCDApiProvider(BaseProvider):
             'Characters': '; '.join(sorted(characters_set)) if characters_set else None,
             'Genre': ', '.join(sorted(genres_set)) if genres_set else None,
             'PageCount': issue.get('page_count'),
-            'LanguageISO': 'en',
-            'Web': f"https://www.comics.org/issue/{issue.get('id', '')}/",
-            'Notes': f'Metadata from GCD REST API. Issue ID: {issue.get("id", "")} — retrieved {current_date}.',
+            'LanguageISO': series.get('language'),
+            'Web': (f"https://www.comics.org/issue/{issue_id}/"
+                if issue_id else None),
+            'Notes': (f'Metadata from GCD REST API. Issue ID: {issue_id}'
+                f' — retrieved {current_date}.'
+                if issue_id
+                else f'Metadata from GCD REST API — retrieved {current_date}.'),
         }
 
         if cover_url:
@@ -613,7 +619,7 @@ class GCDApiProvider(BaseProvider):
                     series_data = {}
                     if issue.series_id:
                         series_data = client.get_series(int(issue.series_id)) or {}
-                    return self._build_comicinfo_from_api(full_issue, series_data)
+                    return self._build_comicinfo_from_api(full_issue, series_data, issue.id)
 
             # Minimal fallback from IssueResult
             comicinfo = {
