@@ -31,9 +31,11 @@ from models import metron
 import core.app_state as app_state
 from core.app_logging import app_logger
 from core.filename_chars import load_char_map
+from core.series_home import foreign_series_metadata
 from helpers.collection import match_issues_to_collection
 from core.database import (
     get_series_by_id,
+    SeriesFolderInUse,
     get_issues_for_series,
     save_issues_bulk,
     update_series_sync_time,
@@ -1429,6 +1431,57 @@ def _mapped_folder_refusal(path):
     return grant_refusal(path)
 
 
+def _destination_conflict(series, path, replace_metadata=False):
+    """The 409 body when `path` belongs to a series other than `series` (#917).
+
+    Two kinds of evidence, and only one can be answered:
+
+    - `mapped_to_other`   another series row is mapped to the folder. Never
+                          overridable: two rows would file into one folder.
+                          Its mapping has to be removed first.
+    - `foreign_metadata`  no row is mapped there, but its cvinfo/series.json
+                          name another series. Removing a mapping leaves those
+                          files behind, so a wrong match could otherwise never
+                          be corrected. `can_replace` offers the question, and
+                          `replace_metadata` is the user's answer to it.
+                          `force` is not: that answers the #796 question.
+    """
+    from core.database import find_series_mapped_to_folder
+
+    owner = find_series_mapped_to_folder(path, exclude_id=series.get("id"))
+    if owner:
+        other = owner.get("name") or f"series {owner['id']}"
+        return {
+            "success": False,
+            "reason": "mapped_to_other",
+            "error": (f"This folder is mapped to another series ({other}). "
+                      "Remove that mapping first, or choose another folder."),
+            "can_replace": False,
+        }
+
+    if replace_metadata:
+        return None
+    foreign = foreign_series_metadata(series, path)
+    if not foreign:
+        return None
+
+    named = []
+    if foreign["cv_id"]:
+        named.append(f"ComicVine volume {foreign['cv_id']}")
+    if foreign["metron_id"]:
+        known = get_series_by_id(foreign["metron_id"]) or {}
+        label = f"Metron series {foreign['metron_id']}"
+        named.append(f"{label}, {known['name']}" if known.get("name") else label)
+    files = " and ".join(foreign["files"])
+    return {
+        "success": False,
+        "reason": "foreign_metadata",
+        "error": f"This folder's {files} names another series ({'; '.join(named)})",
+        "files": foreign["files"],
+        "can_replace": True,
+    }
+
+
 @series_bp.route("/api/series/<int:series_id>/map", methods=["POST"])
 def map_series(series_id):
     """Map a series to a local directory and save to database."""
@@ -1443,6 +1496,11 @@ def map_series(series_id):
 
     if not mapped_path or not series_data:
         return jsonify({"error": "Missing mapped_path or series data"}), 400
+    if not isinstance(series_data, dict):
+        return jsonify({"error": "series must be an object"}), 400
+    # The URL names the series; a body without an id is that series.
+    if series_data.get("id") is None:
+        series_data = {**series_data, "id": series_id}
 
     # cvinfo and series.json are written into the folder and downloaded issues
     # are later moved into it, so it must be inside a library for everyone,
@@ -1453,11 +1511,16 @@ def map_series(series_id):
         return jsonify({"error": refusal[0]}), refusal[1]
 
     try:
+        conflict = _destination_conflict(
+            series_data, mapped_path, bool(data.get("replace_metadata")))
+        if conflict:
+            return jsonify(conflict), 409
+
         publisher = series_data.get("publisher")
         if publisher and isinstance(publisher, dict):
             save_publisher(publisher.get("id"), publisher.get("name"))
 
-        success = save_series_mapping(series_data, mapped_path)
+        success = save_series_mapping(series_data, mapped_path, protect_destination=True)
 
         if success:
             # Create cvinfo file with available metadata (mirrors subscribe flow).
@@ -1491,6 +1554,8 @@ def map_series(series_id):
         else:
             return jsonify({"error": "Failed to save mapping"}), 500
 
+    except SeriesFolderInUse as e:
+        return jsonify({"success": False, "error": str(e)}), 409
     except Exception as e:
         app_logger.error(f"Error mapping series {series_id}: {e}")
         return jsonify({"error": str(e)}), 500
@@ -1672,10 +1737,16 @@ def subscribe_series(series_id):
             if conflict:
                 return jsonify(conflict), 409
 
+        conflict = _destination_conflict(
+            series, path, bool(data.get("replace_metadata")))
+        if conflict:
+            return jsonify(conflict), 409
+
         os.makedirs(path, exist_ok=True)
         app_logger.info(f"Created folder for subscription: {path}")
 
-        save_series_mapping(series, path)
+        if not save_series_mapping(series, path, protect_destination=True):
+            return jsonify({"success": False, "error": "Failed to save mapping"}), 500
         app_logger.info(f"Subscribed series {series_id} to {path}")
 
         # Background: pre-populate the GetComics scrape index for this series
@@ -1716,6 +1787,9 @@ def subscribe_series(series_id):
         )
 
         return jsonify({"success": True, "path": path})
+    except SeriesFolderInUse as e:
+        # Not the retryable #796 conflict: force never transfers ownership.
+        return jsonify({"success": False, "error": str(e)}), 409
     except Exception as e:
         app_logger.error(f"Error subscribing series {series_id}: {e}")
         return jsonify({"success": False, "error": str(e)}), 500

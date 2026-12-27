@@ -13885,7 +13885,54 @@ def update_publisher_logo(publisher_id, logo_path):
 # =============================================================================
 
 
-def save_series_mapping(series_data, mapped_path, cover_image=None):
+class SeriesFolderInUse(Exception):
+    """A manual mapping would assign another series' destination."""
+
+
+def _folder_key(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _series_mapped_to_folder(conn, path, exclude_id):
+    """The first series row other than ``exclude_id`` mapped to ``path``.
+
+    ``id IS NOT ?`` and not ``id != ?``: with no id to exclude, ``!= NULL``
+    matches nothing and every mapped folder would read as free.
+    """
+    conn.create_function("folder_key", 1, _folder_key)
+    return conn.execute(
+        """
+        SELECT id, name FROM series
+        WHERE id IS NOT ? AND mapped_path IS NOT NULL AND mapped_path != ''
+          AND folder_key(mapped_path) = ?
+        ORDER BY id LIMIT 1
+        """,
+        (exclude_id, _folder_key(path)),
+    ).fetchone()
+
+
+def find_series_mapped_to_folder(path, exclude_id=None):
+    """``{id, name}`` of a series row other than ``exclude_id`` that is mapped
+    to ``path``, or ``None`` (also on error).
+
+    A read for wording a refusal before anything is written.
+    ``save_series_mapping(protect_destination=True)`` asks again inside its
+    write transaction, and that answer is the one that counts.
+    """
+    if not path:
+        return None
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return None
+            row = _series_mapped_to_folder(conn, path, exclude_id)
+            return {"id": row[0], "name": row[1]} if row else None
+    except Exception as e:
+        app_logger.error(f"Failed to look up the series mapped to {path}: {e}")
+        return None
+
+
+def save_series_mapping(series_data, mapped_path, cover_image=None, *, protect_destination=False):
     """
     Save a Metron series with its local directory mapping.
 
@@ -13893,16 +13940,27 @@ def save_series_mapping(series_data, mapped_path, cover_image=None):
         series_data: Dictionary with series data from Metron API
         mapped_path: Local directory path to map to
         cover_image: Optional cover image URL from first issue
+        protect_destination: Reject a folder already mapped to another series
+            (manual subscribe/map). Raise SeriesFolderInUse on conflict.
 
     Returns:
         True if successful, False otherwise
     """
+    conn = None
     try:
         conn = get_db_connection()
         if not conn:
             return False
 
         c = conn.cursor()
+
+        if protect_destination:
+            # One write transaction for the check and upsert: two simultaneous
+            # subscriptions to the same empty destination cannot both claim it.
+            conn.execute("BEGIN IMMEDIATE")
+
+            if _series_mapped_to_folder(conn, mapped_path, series_data.get("id")):
+                raise SeriesFolderInUse("This folder is mapped to another series")
 
         # Extract publisher_id — handle both nested {"publisher": {"id": ...}} (API
         # model dump) and flat "publisher_id" (DB row from get_series_by_id)
@@ -13974,16 +14032,20 @@ def save_series_mapping(series_data, mapped_path, cover_image=None):
         )
 
         conn.commit()
-        conn.close()
 
         app_logger.info(
             f"Saved series mapping: {series_data.get('name')} -> {mapped_path}"
         )
         return True
 
+    except SeriesFolderInUse:
+        raise
     except Exception as e:
         app_logger.error(f"Failed to save series mapping: {e}")
         return False
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def upsert_publisher_by_name(name, publisher_id=None):

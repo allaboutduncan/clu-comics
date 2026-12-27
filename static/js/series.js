@@ -181,7 +181,7 @@ function selectCurrentDirectory() {
 /**
  * Select a directory and save the mapping
  */
-function selectDirectory(path) {
+function selectDirectory(path, replaceMetadata) {
     if (!seriesData || !seriesData.id) {
         console.error('No series data available');
         CLU.toast('Error: Series data not available', 'error');
@@ -201,7 +201,8 @@ function selectDirectory(path) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             mapped_path: path,
-            series: seriesData
+            series: seriesData,
+            replace_metadata: !!replaceMetadata
         })
     })
         .then(response => response.json())
@@ -243,6 +244,17 @@ function selectDirectory(path) {
 
                 // Automatically check collection status
                 setTimeout(() => refreshCollectionStatus(), 300);
+            } else if (data.can_replace) {
+                // The folder's cvinfo/series.json name another series and no
+                // series is mapped to it (#917): a question, never a default.
+                // Not returned, so the button is restored before the answer.
+                CLU.confirm({
+                    title: 'Replace folder metadata',
+                    message: data.error + '.',
+                    detail: 'No series is mapped to this folder. Mapping this series to it ' +
+                        'rewrites those files for this series. The comics in the folder are not changed.',
+                    confirmText: 'Replace and map'
+                }).then(ok => { if (ok) selectDirectory(path, true); });
             } else {
                 CLU.toast('Failed to save mapping: ' + (data.error || 'Unknown error'), 'error');
             }

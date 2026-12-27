@@ -54,6 +54,67 @@ def _as_int(value):
         return None
 
 
+def _provider_ids(cv_id, series_id):
+    """``(ComicVine volume id, Metron series id)`` as comparable integers.
+
+    A ComicVine-sourced row is keyed by an offset id
+    (``helpers/comicvine_ids.py``), and Map and Subscribe write that key into
+    cvinfo as ``series_id:``. It is a ComicVine volume, never a Metron series:
+    compared as one it would differ from every real Metron id.
+    """
+    from helpers.comicvine_ids import cv_id_from_series_id, is_comicvine_series_id
+
+    cv_id, series_id = _as_int(cv_id), _as_int(series_id)
+    if is_comicvine_series_id(series_id):
+        return cv_id or cv_id_from_series_id(series_id), None
+    return cv_id or None, series_id or None
+
+
+def foreign_series_metadata(series, path):
+    """What the sidecars in ``path`` say when they name a series other than
+    ``series``: ``{"files", "cv_id", "metron_id"}``, else ``None``.
+
+    Only comparable provider IDs are evidence, never names or a missing ID.
+    One matching ID anywhere in the folder makes it this series' folder, even
+    beside an ID that differs: two Metron rows can share a ComicVine volume
+    (the case ``cv_mapped`` exists for), and "Use existing folder" (#796)
+    sends the user to exactly such a folder.
+    """
+    if not os.path.isdir(path):
+        return None
+
+    from models.comicvine import find_cvinfo_in_folder, parse_cvinfo_ids
+    from models.series_json import SERIES_JSON_FILENAME, read_series_json
+
+    cv_id, metron_id = _provider_ids(series.get("cv_id"), series.get("id"))
+
+    stored = []
+    cvinfo = find_cvinfo_in_folder(path)
+    if cvinfo:
+        stored.append((os.path.basename(cvinfo), parse_cvinfo_ids(cvinfo)))
+    sidecar = read_series_json(path)
+    metadata = sidecar.get("metadata") if isinstance(sidecar, dict) else None
+    if isinstance(metadata, dict):
+        stored.append((SERIES_JSON_FILENAME,
+                       (metadata.get("comicid"), metadata.get("metron_id"))))
+
+    foreign = {"files": [], "cv_id": None, "metron_id": None}
+    for filename, ids in stored:
+        stored_cv, stored_metron = _provider_ids(*ids)
+        if (cv_id and stored_cv == cv_id) or (metron_id and stored_metron == metron_id):
+            return None
+        differs = False
+        if cv_id and stored_cv:
+            foreign["cv_id"] = foreign["cv_id"] or stored_cv
+            differs = True
+        if metron_id and stored_metron:
+            foreign["metron_id"] = foreign["metron_id"] or stored_metron
+            differs = True
+        if differs:
+            foreign["files"].append(filename)
+    return foreign if foreign["files"] else None
+
+
 def find_existing_series_home(series, requested_path):
     """The folder ``series`` (a ``get_series_by_id`` row) already has, if it
     is not ``requested_path``.
