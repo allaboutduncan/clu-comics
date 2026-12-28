@@ -1,7 +1,7 @@
 import os
 import re
 import logging
-from core import filename_parse, series_names
+from core import filename_parse, match_guards, series_names
 from core.app_logging import app_logger
 
 
@@ -703,7 +703,8 @@ def fallback_issue_numbers(filename, series_name, collected=False):
     lower-cased issue numbers. The series name is skipped when the file starts
     with it, so a number inside the name ("Spider-Man 2099", "The New 52",
     "X-23") is never an issue number; a file that does not start with it is
-    still read, because this tier does not check the series (#792).
+    still read (#792). Whether such a file names another series outright is
+    the caller's question (``match_guards.foreign_series_name``, #919).
     """
     stem = os.path.splitext(filename or '')[0]
     start = 0
@@ -1342,6 +1343,96 @@ def _comicinfo_names_this_series(ci, series_name):
     return wanted_words in meta_words or meta_words in wanted_words
 
 
+# What the last scan of each series reported, so a re-scan that finds the same
+# thing says nothing. A folder with an unmatched file and a missing issue is
+# re-scanned on every view (see the cache checks below).
+_scan_findings_seen = {}
+_MAX_SCAN_FINDINGS_SEEN = 5000
+_MAX_FINDINGS_PER_LINE = 10
+
+
+def scan_findings(wanted, matched, file_metadata, named, foreign, collected=False):
+    """Files a scan could not take at their word, as ``(filename, why)`` pairs.
+
+    Three kinds (#919), each a file the collection view would otherwise show
+    nothing about:
+
+    - its name gives another series, so the filename tier passed over it;
+    - it names an issue another file already holds, so it matched nothing
+      (a second copy, or a mis-numbered file whose real issue reads missing);
+    - it was matched by its ComicInfo to an issue its filename does not name.
+      The tags still win (#792), but one of the two is wrong. Not asked of
+      a collected series, where a trade is tagged <Number>1 of its own
+      volume whatever volume of the line it is.
+
+    A file that simply matches no issue (a variant, an issue the provider
+    does not list) is not a finding.
+    """
+    holder = {}  # normalised issue number -> file holding it
+    conflicts = []
+    for idx, (file_path, matched_via) in matched.items():
+        number = issue_match_key(wanted[idx][0]).lower()
+        holder.setdefault(number, file_path)
+        if matched_via != 'comicinfo' or collected:
+            continue
+        numbers, is_range = named.get(file_path, (set(), False))
+        if numbers and not is_range and number not in numbers:
+            conflicts.append((
+                file_metadata[file_path]['filename'],
+                f"tagged #{wanted[idx][0]} but named #{', #'.join(sorted(numbers))}",
+            ))
+
+    used = {file_path for file_path, _via in matched.values()}
+    findings = []
+    for file_path, metadata in file_metadata.items():
+        if file_path in used:
+            continue
+        if file_path in foreign:
+            findings.append((
+                metadata['filename'],
+                f"names another series ('{foreign[file_path]}')",
+            ))
+            continue
+        numbers, _is_range = named.get(file_path, (set(), False))
+        taken = sorted(n for n in numbers if n in holder)
+        if taken:
+            other = file_metadata[holder[taken[0]]]['filename']
+            findings.append((
+                metadata['filename'],
+                f"names #{taken[0]}, which '{other}' already holds",
+            ))
+    return findings + conflicts
+
+
+def _report_scan_findings(key, series_name, wanted, matched, file_metadata,
+                          named, foreign, collected):
+    """One WARNING per series when what ``scan_findings`` reports changes."""
+    try:
+        findings = scan_findings(
+            wanted, matched, file_metadata, named, foreign, collected
+        )
+    except Exception as e:
+        app_logger.debug(f"Could not summarise the scan of '{series_name}': {e}")
+        return
+    fingerprint = frozenset(findings)
+    if _scan_findings_seen.get(key, frozenset()) == fingerprint:
+        return
+    if len(_scan_findings_seen) >= _MAX_SCAN_FINDINGS_SEEN:
+        _scan_findings_seen.clear()
+    _scan_findings_seen[key] = fingerprint
+    if not findings:
+        return
+    shown = "; ".join(
+        f"'{filename}' {why}" for filename, why in findings[:_MAX_FINDINGS_PER_LINE]
+    )
+    more = len(findings) - _MAX_FINDINGS_PER_LINE
+    if more > 0:
+        shown += f"; and {more} more"
+    app_logger.warning(
+        f"Series '{series_name}': {len(findings)} file(s) need a look: {shown}"
+    )
+
+
 def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True):
     """
     Match Metron issues to local files in the mapped directory with caching.
@@ -1463,7 +1554,11 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
     ask_format_after_year = not collected and len(issues or []) > 1
 
     try:
-        for filename in os.listdir(mapped_path):
+        # A fixed order, shortest name first. Two files can name one issue
+        # ("X 002 (1983).cbz" and "X 002 (1983) (1).cbz") and the first one
+        # offered wins; in os.listdir order the winner depended on the
+        # filesystem (#919). The shorter name is the one without a copy suffix.
+        for filename in sorted(os.listdir(mapped_path), key=lambda f: (len(f), f)):
             if filename.lower().endswith(comic_extensions):
                 # An annual/TPB/omnibus in the series folder numbers its own
                 # issues from 1, so it must never be offered to any tier below:
@@ -1533,6 +1628,20 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
         for file_path, metadata in file_metadata.items()
     }
 
+    # A file whose name gives another series outright ("Amazing Spider-Man
+    # Annual 006" in the Spectacular Spider-Man Annual folder) is not this
+    # series' #6 on its number alone (#919). Only the filename tier asks:
+    # 4a's pattern carries the series name and 4b goes by the file's tags.
+    home = match_guards.home_names(
+        mapped_path, [series_name],
+        [metadata['filename'] for metadata in file_metadata.values()],
+    )
+    foreign = {}
+    for file_path, metadata in file_metadata.items():
+        other_series = match_guards.foreign_series_name(metadata['filename'], home)
+        if other_series:
+            foreign[file_path] = other_series
+
     # 4a: Try CUSTOM_RENAME_PATTERN matching first (most reliable for user's files)
     if custom_pattern and series_name:
         for idx, (issue_num, _issue_id) in enumerate(wanted):
@@ -1578,6 +1687,13 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
             # Lazy-load ComicInfo.xml only when needed (once per file).
             ci = extract_comicinfo_cached(file_path, comicinfo_cache)
             if ci.get('number') and issue_match_key(ci['number']) == check_num:
+                # A <Number> with no <Series> says nothing about which series
+                # it counts in. When the filename names a different issue the
+                # stray number does not outrank it (#919).
+                if not ci.get('series'):
+                    numbers, is_range = named[file_path]
+                    if numbers and not is_range and check_num.lower() not in numbers:
+                        continue
                 # Check series name matches (loose match)
                 if _comicinfo_names_this_series(ci, series_name):
                     matched[idx] = (file_path, 'comicinfo')
@@ -1599,6 +1715,8 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
                 numbers, is_range = named[file_path]
                 if check_num not in numbers:
                     continue
+                if file_path in foreign:
+                    continue
                 if not is_range:
                     # A file a precise tier gave to another issue is that
                     # issue. Only a real range file serves several.
@@ -1619,6 +1737,11 @@ def match_issues_to_collection(mapped_path, issues, series_info, use_cache=True)
                             continue
                 matched[idx] = (file_path, 'filename')
                 break
+
+    _report_scan_findings(
+        series_id or mapped_path, series_name, wanted, matched, file_metadata,
+        named, foreign, collected,
+    )
 
     for idx, (issue_num, issue_id) in enumerate(wanted):
         matched_file, matched_via = matched.get(idx, (None, None))

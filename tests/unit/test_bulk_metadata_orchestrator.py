@@ -666,3 +666,120 @@ class TestSidecarsWaitForAWrite:
         sidecars, _ = self._run(tmp_path, [PAGE_COUNT_MISMATCH], via_cvinfo=True)
 
         sidecars.assert_called_once()
+
+
+class TestSecondOpinionsOnTheFolderSeries:
+    """#919: a series folder's files were matched on the folder's series and
+    the number in the filename, with nothing asked of the file itself."""
+
+    SERIES = 'Spectacular Spider-Man Annual'
+
+    def _run(self, tmp_path, extra, overwrite=False, own_pages=2, with_counts=True):
+        """A folder of three ordinary issues plus ``extra`` [(name, pages, xml)]."""
+        from core import bulk_metadata as bm
+
+        folder = tmp_path / f'{self.SERIES} (1979)'
+        folder.mkdir()
+        (folder / 'cvinfo').write_text('series_id: 1450\n', encoding='utf-8')
+        files = [_page_cbz(folder / f'{self.SERIES} {n:03d} (1979).cbz', own_pages)
+                 for n in (1, 2, 3)]
+        for name, pages, xml in extra:
+            path = folder / name
+            with zipfile.ZipFile(path, 'w') as z:
+                for n in range(pages):
+                    z.writestr(f'{n:03d}.jpg', b'x')
+                if xml:
+                    z.writestr('ComicInfo.xml', xml)
+            files.append(str(path))
+
+        fake = MagicMock()
+        fake.get_series.return_value = _make_search(
+            ProviderType.METRON, self.SERIES, 1979, id='1450')
+        fake.get_issues.return_value = [
+            _make_issue(ProviderType.METRON, 1450, n, issue_id=n) for n in range(1, 10)]
+        info = {"Series": self.SERIES, "Number": "1"}
+        if with_counts:
+            info["PageCount"] = 36
+        fake.to_comicinfo.return_value = info
+
+        with patch.object(bm, '_is_oneshot_folder', return_value=False), \
+                patch.object(bm, '_instantiate_provider', return_value=fake), \
+                patch('core.series_json_builder.mapped_folder_ids', return_value=None), \
+                patch('models.metron.parse_cvinfo_for_metron_id', return_value=1450), \
+                patch.object(bm, 'add_comicinfo_to_cbz') as add, \
+                patch.object(bm, 'log_bulk_audit'), \
+                patch('cbz_ops.rename.rename_comic_from_metadata',
+                      side_effect=lambda p, m: (p, False)), \
+                patch('core.database.update_file_index_from_comicinfo'), \
+                patch.object(bm, 'ensure_folder_sidecars'), \
+                patch.object(bm, 'add_review_item') as review, \
+                patch.object(bm, 'update_bulk_job_counts') as counts, \
+                patch.object(bm, 'app_state'):
+            bm._process_folder(
+                job_id='job-1', op_id='op-1', folder_path=str(folder), files=files,
+                providers=['metron'], overwrite_existing=overwrite,
+                progress={"done": 0},
+            )
+        written = sorted(os.path.basename(c.args[0]) for c in add.call_args_list)
+        reviews = {os.path.basename(c.kwargs['file_path']): c.kwargs
+                   for c in review.call_args_list}
+        return written, reviews, counts
+
+    def _own(self):
+        return [f'{self.SERIES} {n:03d} (1979).cbz' for n in (1, 2, 3)]
+
+    def test_a_file_naming_another_series_goes_to_review(self, tmp_path):
+        stray = 'Amazing Spider-Man Annual 006 (1969).cbz'
+
+        written, reviews, _ = self._run(tmp_path, [(stray, 2, None)])
+
+        assert written == self._own()
+        assert reviews[stray]['reason'] == 'series_mismatch'
+        # The search box opens on the series the file names...
+        assert reviews[stray]['parsed_series'] == 'Amazing Spider-Man Annual'
+        # ...and the issue its number names is still on offer.
+        assert [c['issue_number'] for c in reviews[stray]['candidates']] == ['6']
+
+    def test_the_series_own_files_are_written(self, tmp_path):
+        written, reviews, _ = self._run(tmp_path, [])
+
+        assert written == self._own()
+        assert reviews == {}
+
+    def test_tags_naming_another_issue_go_to_review(self, tmp_path):
+        """The file was Annual #8, tagged #6 by a wrong match, then renamed."""
+        name = f'{self.SERIES} 008 (1979).cbz'
+        xml = f'<ComicInfo><Series>{self.SERIES}</Series><Number>6</Number></ComicInfo>'
+
+        written, reviews, _ = self._run(tmp_path, [(name, 2, xml)])
+
+        assert name not in written
+        assert reviews[name]['reason'] == 'existing_tag_conflict'
+        assert [c['issue_number'] for c in reviews[name]['candidates']] == ['8']
+
+    def test_tags_that_agree_are_skipped_as_before(self, tmp_path):
+        name = f'{self.SERIES} 008 (1979).cbz'
+        xml = f'<ComicInfo><Series>{self.SERIES}</Series><Number>8</Number></ComicInfo>'
+
+        written, reviews, counts = self._run(tmp_path, [(name, 2, xml)])
+
+        assert name not in written and reviews == {}
+        assert any(c.kwargs == {'skipped': 1} for c in counts.call_args_list)
+
+    def test_a_trade_among_singles_with_no_provider_page_count(self, tmp_path):
+        """ComicVine reports no page count; the folder's comics are the baseline."""
+        name = f'{self.SERIES} 004 (1979).cbz'
+
+        written, reviews, _ = self._run(
+            tmp_path, [(name, 364, None)], own_pages=24, with_counts=False)
+
+        assert written == self._own()
+        assert reviews[name]['reason'] == 'page_count_mismatch'
+
+    def test_an_ordinary_issue_with_no_provider_page_count_is_written(self, tmp_path):
+        name = f'{self.SERIES} 004 (1979).cbz'
+
+        written, reviews, _ = self._run(
+            tmp_path, [(name, 40, None)], own_pages=24, with_counts=False)
+
+        assert name in written and reviews == {}

@@ -2206,6 +2206,7 @@ def auto_fetch_metadata_for_folder(folder_path: str, api_key: str, target_file: 
         Dict with 'processed', 'skipped', 'errors' counts and 'details' list
     """
     from core.comicinfo import read_comicinfo_from_zip, has_trusted_notes, is_zip_container
+    from core import auto_tag_guard
     import time
 
     result = {'processed': 0, 'skipped': 0, 'errors': 0, 'details': []}
@@ -2282,6 +2283,9 @@ def auto_fetch_metadata_for_folder(folder_path: str, api_key: str, target_file: 
 
             if has_trusted_notes(existing.get('Notes')):
                 app_logger.debug(f"Skipping {file_path} - already has metadata")
+                # Skipped, but not silently when its tags and its name
+                # disagree about the issue (#919).
+                auto_tag_guard.log_stale_tag(app_logger, file_path, existing)
                 result['skipped'] += 1
                 result['details'].append({'file': file_path, 'status': 'skipped', 'reason': 'has metadata'})
                 continue
@@ -2314,6 +2318,19 @@ def auto_fetch_metadata_for_folder(folder_path: str, api_key: str, target_file: 
                 app_logger.warning(f"No metadata found for {file_path}, issue #{issue_number}")
                 result['errors'] += 1
                 result['details'].append({'file': file_path, 'status': 'error', 'reason': 'not found on ComicVine'})
+                continue
+
+            # The series came from the folder and the number from the
+            # filename. A file that names another series is left untagged (#919).
+            refused = auto_tag_guard.refusal(file_path, metadata)
+            if refused:
+                app_logger.warning(
+                    f"Not tagging {file_path} as #{issue_number}: {refused}"
+                )
+                result['skipped'] += 1
+                result['details'].append(
+                    {'file': file_path, 'status': 'skipped', 'reason': refused}
+                )
                 continue
 
             # Generate and add ComicInfo.xml to the file

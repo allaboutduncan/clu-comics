@@ -241,6 +241,8 @@ window.BulkMetadataReview = (function () {
             issue_no_match: '<span class="badge bg-secondary">Issue not found</span>',
             date_conflict: '<span class="badge bg-warning text-dark">Date conflict</span>',
             page_count_mismatch: '<span class="badge bg-warning text-dark">Page count mismatch</span>',
+            series_mismatch: '<span class="badge bg-warning text-dark">Names another series</span>',
+            existing_tag_conflict: '<span class="badge bg-warning text-dark">Tags disagree with filename</span>',
             provider_error: '<span class="badge bg-danger">Provider error</span>'
         }[item.reason] || `<span class="badge bg-secondary">${item.reason}</span>`;
 
@@ -305,11 +307,11 @@ window.BulkMetadataReview = (function () {
                             <span class="apply-progress-label text-info">Working…</span>
                         </div>
                         <div class="row g-2 candidate-grid"></div>
-                        <!-- A date conflict or a page count mismatch means the
-                             *series* is suspect, so the rejected candidate above is
+                        <!-- A date conflict, a page count mismatch or a file
+                             that names another series means the *series* is suspect, so the rejected candidate above is
                              not the answer — keep the search box visible even
                              though a candidate exists. -->
-                        <div class="manual-search mt-2 ${candidates.length && !['date_conflict', 'page_count_mismatch'].includes(item.reason) ? 'd-none' : ''}">
+                        <div class="manual-search mt-2 ${candidates.length && !['date_conflict', 'page_count_mismatch', 'series_mismatch'].includes(item.reason) ? 'd-none' : ''}">
                             <div class="input-group input-group-sm">
                                 <input type="text" class="form-control manual-query" aria-label="Search series"
                                     placeholder="Search series…" value="${CLU.escapeHtml(item.parsed_series || '')}">

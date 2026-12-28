@@ -830,3 +830,11 @@ class TestCollectionStatusFormatAfterYearPurge:
             init_db()
 
         assert self._counts(db_connection) == (1, 1)
+
+
+class TestCollectionStatusForeignSeriesPurge(TestCollectionStatusTitlePartNumberPurge):
+    """Eighth one-time purge, for #919: the filename tier took a file for the
+    issue its number named whatever series its name gave, so a misfiled file
+    was cached as an owned issue."""
+
+    MARKER = "collection_status_foreign_series_purge"
