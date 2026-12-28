@@ -101,6 +101,112 @@ class TestHandleCbzFile:
         mock_rebuild.assert_called_once_with(str(cbz))
 
 
+def _make_tree(root, files):
+    """Create *files* (relative, '/'-separated) under *root*."""
+    for rel in files:
+        path = os.path.join(str(root), *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("fake image data")
+
+
+def _tree(root):
+    """Every file under *root*, relative and '/'-separated, sorted."""
+    found = []
+    for base, _dirs, files in os.walk(str(root)):
+        for name in files:
+            rel = os.path.relpath(os.path.join(base, name), str(root))
+            found.append(rel.replace(os.sep, "/"))
+    return sorted(found)
+
+
+class TestFlattenSameNamedWrapper:
+    """A wrapper holding a child of its own name (`X/X/page.jpg`), #913.
+
+    Moving that child up one level names the wrapper itself as the
+    destination, and shutil.move answers an existing directory by moving
+    *into* it: onto the source. Every such CBR failed to convert with
+    "Destination path ... already exists".
+    """
+
+    def test_inner_folder_named_like_the_wrapper(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        _make_tree(tmp_path, ["X/X/p01.jpg", "X/X/ComicInfo.xml"])
+        _flatten_single_wrapper_dir(str(tmp_path))
+        assert _tree(tmp_path) == ["ComicInfo.xml", "p01.jpg"]
+
+    def test_file_named_like_the_wrapper(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        _make_tree(tmp_path, ["X/X", "X/p01.jpg"])
+        _flatten_single_wrapper_dir(str(tmp_path))
+        assert _tree(tmp_path) == ["X", "p01.jpg"]
+
+    def test_nested_single_folders_are_all_collapsed(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        _make_tree(tmp_path, ["A/B/p01.jpg", "A/B/p02.jpg"])
+        _flatten_single_wrapper_dir(str(tmp_path))
+        assert _tree(tmp_path) == ["p01.jpg", "p02.jpg"]
+
+    def test_stops_once_there_is_more_than_one_entry(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        _make_tree(tmp_path, ["X/X/p01.jpg", "X/extra.txt"])
+        _flatten_single_wrapper_dir(str(tmp_path))
+        assert _tree(tmp_path) == ["X/p01.jpg", "extra.txt"]
+
+    def test_leaves_nothing_of_its_own_behind(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        _make_tree(tmp_path, ["X/X/p01.jpg"])
+        _flatten_single_wrapper_dir(str(tmp_path))
+        assert os.listdir(str(tmp_path)) == ["p01.jpg"]
+
+    def test_empty_wrapper_and_flat_and_empty_dirs_are_safe(self, tmp_path):
+        from cbz_ops.single_file import _flatten_single_wrapper_dir
+
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        _flatten_single_wrapper_dir(str(empty))
+        assert os.listdir(str(empty)) == []
+
+        hollow = tmp_path / "hollow"
+        (hollow / "X").mkdir(parents=True)
+        _flatten_single_wrapper_dir(str(hollow))
+        assert os.listdir(str(hollow)) == []
+
+        flat = tmp_path / "flat"
+        _make_tree(flat, ["p.jpg", "q.jpg"])
+        _flatten_single_wrapper_dir(str(flat))
+        assert _tree(flat) == ["p.jpg", "q.jpg"]
+
+    @pytest.mark.parametrize("module", ["cbz_ops.single_file", "cbz_ops.convert"])
+    def test_conversion_succeeds_with_pages_at_the_root(self, module, tmp_path):
+        """Both converters share the helper; each must produce a flat CBZ."""
+        import importlib
+
+        mod = importlib.import_module(module)
+        cbz_path = str(tmp_path / "comic.cbz")
+
+        def fake_extract(rar, dest):
+            _make_tree(dest, [
+                "Some Comic 02/Some Comic 02/Some Comic 02 (01).jpg",
+                "Some Comic 02/Some Comic 02/Some Comic 02 (02).jpg",
+            ])
+            return True, 0
+
+        with patch(f"{module}.extract_rar_with_unar", side_effect=fake_extract):
+            result = mod.convert_single_rar_file(
+                str(tmp_path / "comic.cbr"), cbz_path, str(tmp_path / ".temp_comic"))
+
+        assert result is True
+        with zipfile.ZipFile(cbz_path) as zf:
+            assert sorted(zf.namelist()) == [
+                "Some Comic 02 (01).jpg", "Some Comic 02 (02).jpg"]
+
+
 class TestFlattenSingleWrapperDir:
 
     @patch("cbz_ops.single_file.get_db_connection", create=True, return_value=None)
