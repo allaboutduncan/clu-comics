@@ -93,6 +93,45 @@ def folder_ids(folder: str) -> Dict[str, Optional[int]]:
     return {"cv_id": cv_id, "metron_id": metron_id}
 
 
+def mapped_folder_ids(folder: str) -> Optional[Dict]:
+    """Provider ids of the series CLU has mapped to ``folder`` (#907).
+
+    ``None`` when no series is mapped there. Otherwise ``{"metron_id",
+    "cv_id", "ambiguous"}``: a series row keyed in the ComicVine range has no
+    Metron id, and ``ambiguous`` is True when several series that disagree on
+    their ids share the folder, in which case both ids are ``None``. A mapping
+    is the user's own statement of what the folder holds, so callers ask it
+    before a cover or a name search and never let either overrule it.
+    """
+    from helpers.comicvine_ids import cv_id_from_series_id, is_comicvine_series_id
+
+    try:
+        from core.database import find_series_mapped_to_folder
+        rows = find_series_mapped_to_folder(folder)
+    except Exception as e:
+        app_logger.debug(f"Could not read the series mapped to {folder}: {e}")
+        return None
+    if not rows:
+        return None
+
+    def as_int(value):
+        try:
+            return int(value) if value else None
+        except (TypeError, ValueError):
+            return None
+
+    found = set()
+    for row in rows:
+        if is_comicvine_series_id(row.get("id")):
+            found.add((None, as_int(row.get("cv_id")) or cv_id_from_series_id(row["id"])))
+        else:
+            found.add((as_int(row.get("id")), as_int(row.get("cv_id"))))
+    if len(found) != 1:
+        return {"metron_id": None, "cv_id": None, "ambiguous": True}
+    metron_id, cv_id = next(iter(found))
+    return {"metron_id": metron_id, "cv_id": cv_id, "ambiguous": False}
+
+
 def _fetch_metron(ids: Dict) -> Optional[Dict]:
     from models import metron
 

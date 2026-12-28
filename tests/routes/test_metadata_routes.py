@@ -3397,3 +3397,108 @@ class TestBatchFolderSeriesFromCover:
         search.assert_not_called()
         cover.assert_not_called()
         assert "series_id: 55" in (folder / "cvinfo").read_text(encoding="utf-8")
+
+
+class TestBatchFolderMappedSeries:
+    """A folder CLU has mapped to a series takes that series for its cvinfo
+    (#907). The covers named the singles series for a folder of trades, which
+    reuse their #1 covers, and that went into the new cvinfo."""
+
+    COVER = {"series_id": 1450, "series_name": "Batman and Robin",
+             "series_year": 2011, "issue_number": "1", "file": "x"}
+
+    def _folder(self, tmp_path):
+        folder = tmp_path / "Batman and Robin Volume 01 (2012)"
+        folder.mkdir()
+        with zipfile.ZipFile(str(folder / "Batman and Robin 001 (2011).cbz"), 'w') as zf:
+            zf.writestr("page_001.png", b"x")
+            # Already tagged, so the per-file loop asks no provider.
+            zf.writestr("ComicInfo.xml",
+                        "<ComicInfo><Notes>Metadata from Metron.</Notes></ComicInfo>")
+        return folder
+
+    def _post(self, app, client, folder, stack, metron_for_cv=None):
+        TestBatchMetadataSkipProviders._batch_stack(self, app, stack)
+        search = stack.enter_context(patch(
+            "models.metron.search_series_by_name",
+            return_value={"id": 1450, "name": "Batman and Robin", "cv_id": 42599,
+                          "publisher_name": "DC Comics", "year_began": 2011}))
+        cover = stack.enter_context(patch(
+            "models.metron.resolve_series_by_cover", return_value=self.COVER))
+        volumes = stack.enter_context(patch(
+            "models.comicvine.search_volumes", return_value=[{"id": 42599}]))
+        stack.enter_context(patch(
+            "models.metron.get_series_id_by_comicvine_id", return_value=metron_for_cv))
+        stack.enter_context(patch("models.metron.get_series_details", return_value={
+            "id": 7001, "cv_id": 50161, "publisher_name": "DC Comics", "year_began": 2012}))
+        stack.enter_context(patch("models.comicvine.get_volume_details", return_value={}))
+        resp = client.post('/api/batch-metadata', json={
+            'directory': str(folder), 'library_id': 1,
+        })
+        resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        return search, cover, volumes
+
+    def test_a_metron_mapping_is_written_without_asking_the_covers(
+            self, app, client, tmp_path):
+        from contextlib import ExitStack
+        from tests.factories.db_factories import create_series
+        folder = self._folder(tmp_path)
+        create_series(series_id=7001, mapped_path=str(folder))
+
+        with ExitStack() as stack:
+            search, cover, volumes = self._post(app, client, folder, stack)
+
+        cover.assert_not_called()
+        search.assert_not_called()
+        volumes.assert_not_called()
+        cvinfo = (folder / "cvinfo").read_text(encoding="utf-8")
+        assert "series_id: 7001" in cvinfo
+        assert "1450" not in cvinfo
+
+    def test_a_comicvine_mapping_metron_lacks_writes_the_mapped_volume(
+            self, app, client, tmp_path):
+        from contextlib import ExitStack
+        from tests.factories.db_factories import create_series
+        folder = self._folder(tmp_path)
+        create_series(series_id=2_000_050_161, mapped_path=str(folder))
+
+        with ExitStack() as stack:
+            search, cover, volumes = self._post(app, client, folder, stack)
+
+        cover.assert_not_called()
+        search.assert_not_called()
+        volumes.assert_not_called()
+        cvinfo = (folder / "cvinfo").read_text(encoding="utf-8")
+        assert "4050-50161" in cvinfo
+        assert "1450" not in cvinfo
+
+    def test_a_comicvine_mapping_metron_has_uses_the_metron_series(
+            self, app, client, tmp_path):
+        from contextlib import ExitStack
+        from tests.factories.db_factories import create_series
+        folder = self._folder(tmp_path)
+        create_series(series_id=2_000_050_161, mapped_path=str(folder))
+
+        with ExitStack() as stack:
+            _, cover, _ = self._post(app, client, folder, stack, metron_for_cv=7001)
+
+        cover.assert_not_called()
+        cvinfo = (folder / "cvinfo").read_text(encoding="utf-8")
+        assert "series_id: 7001" in cvinfo
+        assert "4050-50161" in cvinfo
+
+    def test_an_ambiguous_mapping_writes_no_cvinfo(self, app, client, tmp_path):
+        from contextlib import ExitStack
+        from tests.factories.db_factories import create_series
+        folder = self._folder(tmp_path)
+        create_series(series_id=7001, mapped_path=str(folder))
+        create_series(series_id=7002, mapped_path=str(folder))
+
+        with ExitStack() as stack:
+            search, cover, volumes = self._post(app, client, folder, stack)
+
+        cover.assert_not_called()
+        search.assert_not_called()
+        volumes.assert_not_called()
+        assert not (folder / "cvinfo").exists()

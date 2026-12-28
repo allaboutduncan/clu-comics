@@ -1681,14 +1681,25 @@ def validate_gcd_issue():
 # Batch Metadata
 # =============================================================================
 
-def _metron_series_for_folder(metron_api, directory, comic_files, series_name, file_year):
+_MAPPING_UNREAD = object()
+
+
+def _metron_series_for_folder(metron_api, directory, comic_files, series_name, file_year,
+                              mapping=_MAPPING_UNREAD):
     """Which Metron series a folder with no cvinfo holds.
 
-    Strongest evidence first: an id the folder's series.json already records,
-    then the covers of its first files, then the name search. The name search
-    used to run alone and took the first substring hit, so a "Crimson" folder
-    of 24 issues became the one-issue "Batman: Crimson Mist". Returns the dict
+    Strongest evidence first: the series CLU has mapped to the folder, an id
+    the folder's series.json already records, then the covers of its first
+    files, then the name search. The name search used to run alone and took
+    the first substring hit, so a "Crimson" folder of 24 issues became the
+    one-issue "Batman: Crimson Mist". Returns the dict
     ``search_series_by_name`` returns, or None.
+
+    A mapped folder never reaches the covers or the name search (#907): a
+    trade usually reuses its #1 cover, so the covers name the singles series.
+    ``mapping`` is ``mapped_folder_ids(directory)`` when the caller has already
+    read it. A mapping Metron cannot answer returns None, and the caller's
+    ComicVine step takes the mapped volume id.
     """
     def from_id(series_id, fallback_name="", fallback_year=None):
         details = metron.get_series_details(metron_api, series_id) or {}
@@ -1699,6 +1710,21 @@ def _metron_series_for_folder(metron_api, directory, comic_files, series_name, f
             "publisher_name": details.get("publisher_name"),
             "year_began": details.get("year_began") or fallback_year,
         }
+
+    if mapping is _MAPPING_UNREAD:
+        from core.series_json_builder import mapped_folder_ids
+        mapping = mapped_folder_ids(directory)
+    if mapping:
+        series_id = mapping.get("metron_id")
+        if not series_id and mapping.get("cv_id"):
+            series_id = metron.get_series_id_by_comicvine_id(metron_api, mapping["cv_id"])
+        if series_id:
+            app_logger.info(f"Using Metron series_id {series_id} from the folder's mapped series")
+            return from_id(series_id)
+        app_logger.info(
+            f"{directory} is mapped to a series Metron does not have; "
+            f"not matching it by cover or name")
+        return None
 
     try:
         from core.series_json_builder import folder_ids
@@ -1907,12 +1933,24 @@ def batch_metadata():
 
             app_logger.info(f"No cvinfo found, searching for series: '{series_name}' (year: {extracted_year})")
 
+            # The series CLU has mapped to this folder outranks every search
+            # below (#907). An ambiguous mapping answers nothing, and still
+            # keeps the folder away from the cover and name searches.
+            from core.series_json_builder import mapped_folder_ids
+            folder_mapping = mapped_folder_ids(directory)
+            if folder_mapping and folder_mapping.get("cv_id") and not selected_volume_id:
+                selected_volume_id = folder_mapping["cv_id"]
+                app_logger.info(
+                    f"Using ComicVine volume {selected_volume_id} from the folder's mapped series")
+            mapping_blocks_search = bool(folder_mapping) and not selected_volume_id
+
             # Try Metron first if available (skip when manga providers have priority)
             if metron_api and not skip_comic_cvinfo:
                 app_logger.info("Trying Metron first for cvinfo creation...")
                 try:
                     metron_series = _metron_series_for_folder(
-                        metron_api, directory, comic_files, series_name, extracted_year)
+                        metron_api, directory, comic_files, series_name, extracted_year,
+                        mapping=folder_mapping)
                     if metron_series:
                         # Create cvinfo with all Metron data
                         metron.create_cvinfo_file(
@@ -1936,7 +1974,8 @@ def batch_metadata():
                         app_logger.error(f"Error searching Metron for series: {e}")
 
             # Fallback to ComicVine if Metron didn't find it (skip when manga providers have priority)
-            if not cvinfo_created and comicvine_available and not skip_comic_cvinfo:
+            if (not cvinfo_created and comicvine_available and not skip_comic_cvinfo
+                    and not mapping_blocks_search):
                 app_logger.info("Trying ComicVine for cvinfo creation...")
                 try:
                     # If user already selected a volume, use it directly

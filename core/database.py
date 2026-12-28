@@ -14214,6 +14214,35 @@ def find_mapped_series_by_cv_id(cv_id, exclude_id=None):
         return []
 
 
+def find_series_mapped_to_folder(folder_path):
+    """The series rows whose ``mapped_path`` is ``folder_path``:
+    ``[{id, name, cv_id, volume_year}]``. Empty on no match or error.
+
+    The stored path is compared as written, with and without a trailing
+    separator and normalised; it is not case-folded.
+    """
+    if not folder_path:
+        return []
+    stripped = folder_path.rstrip("/\\") or folder_path
+    variants = {folder_path, stripped, os.path.normpath(folder_path)}
+    variants |= {stripped + "/", stripped + os.sep}
+    variants = sorted(variants)
+    try:
+        with db_conn() as conn:
+            if not conn:
+                return []
+            rows = conn.execute(
+                "SELECT id, name, cv_id, volume_year FROM series "
+                "WHERE mapped_path IN (" + ",".join("?" * len(variants)) + ") "
+                "ORDER BY id",
+                variants,
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        app_logger.error(f"Failed to look up the series mapped to {folder_path}: {e}")
+        return []
+
+
 def get_series_by_id(series_id):
     """
     Get full series info by ID.

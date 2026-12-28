@@ -219,10 +219,36 @@ matches by name exactly as before. Auto-tag on move does not use it yet.
   with room for `file_count` files. The count only ranks. Batch passes the
   folder's year ahead of the first file's, which is an issue year.
 - `metron_cover_match` (default on) switches it off. It has no settings UI yet.
+- **A series CLU has mapped to the folder comes before the covers and the
+  name search, and neither may overrule it** (#907,
+  `core.series_json_builder.mapped_folder_ids`, from `series.mapped_path`). A
+  trade reuses its #1 cover, so a mapped folder of trades was resolved to the
+  singles series, 150 to 240-page files were tagged as 36-page issues and the
+  singles id went into a new cvinfo. A series row in the ComicVine id range
+  has no Metron id; Metron is asked by the volume id, then ComicVine. A
+  mapping no job provider can return, or two different series on one folder,
+  sends the folder to review (bulk) or writes no cvinfo (batch): it never
+  falls through to the cover. Callers: `core.bulk_metadata._mapped_series`
+  and `routes.metadata._metron_series_for_folder`, whose caller hands the
+  mapped volume id to the ComicVine step. An existing cvinfo still wins.
+- **Bulk refuses an automatic write when the archive has far more pages than
+  the matched issue** (`_page_count_mismatch`: over 2.5x and at least 50
+  more). `_write_metadata(check_pages=True)` returns the falsy
+  `PAGE_COUNT_MISMATCH` and the file is queued as `page_count_mismatch`. Only
+  the three automatic call sites pass the flag; a match the user chose in
+  review is written. Only "too many" is judged, and a provider with no page
+  count (ComicVine usually) never mismatches.
+- **A cover or name match writes its sidecars after the first file is
+  written**, or at the end if no file was a page mismatch. A cvinfo persists
+  the guess and exempts the folder from being resolved again. A series from
+  cvinfo or from the mapping is recorded up front as before.
 
 Tests: `tests/unit/test_cover_hash.py`, `tests/mocked/test_metron_cover_match.py`,
 `TestMetronCoverMatch` in `tests/routes/test_metadata_routes.py`,
-`TestOneshotCoverMatch` in `tests/unit/test_bulk_metadata_oneshots.py`.
+`TestOneshotCoverMatch` in `tests/unit/test_bulk_metadata_oneshots.py`,
+`TestMappedSeriesBeatsTheCover`, `TestPageCountMismatch` and
+`TestSidecarsWaitForAWrite` in `tests/unit/test_bulk_metadata_orchestrator.py`,
+`TestBatchFolderMappedSeries` in `tests/routes/test_metadata_routes.py`.
 
 ### Provider Provenance, Re-tag and Backfill
 
