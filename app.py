@@ -1455,6 +1455,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
         # bytes are the only thing worth suppressing. Maps url -> the issue that
         # claimed it, so the warning names something actionable.
         queued_download_urls: dict[str, str] = {}
+        range_parts_cache = {}
 
         # Every wanted issue this run will search for, from both sources:
         # mapped series first, then opted-in reading lists. One flat list so
@@ -1657,11 +1658,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             break
                 if skip_for_range:
                     run.count(download_runs.COUNT_RANGE)
-                    # Stamped like the issue that queued the pack: if the pack
-                    # never lands in the library, the next run must not queue
-                    # it again for this issue.
-                    if not dry_run:
-                        _mark_queued(item)
+                    # A title or part label is only a same-run hint, not a
+                    # receipt for the other issues in the archive.
                     continue
 
                 # Search GetComics for this issue
@@ -1759,9 +1757,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 if handled_by_pre_source:
                     continue
 
-                # Track queue count so we can tell whether GetComics queued
-                # anything for this issue (used by the fallback sources below).
+                # The cap counts real queue submissions. A duplicate is handled
+                # for routing purposes without consuming a slot or a pack stamp.
                 gc_count_before = download_count
+                gc_duplicate = False
 
                 results = search_getcomics_for_issue(
                     series_name=series_name,
@@ -1769,6 +1768,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     issue_year=issue_year,
                     series_volume=series_volume,
                     series_year=series_year,  # Pass volume_year to help find correct series edition
+                    publisher_name=publisher_name, include_unresolved_packs=packs_allowed,
                     search_variants=search_variants,
                     series_aliases=series_aliases,
                     collected_series=collected_series,
@@ -1919,7 +1919,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     # downloads, only the part holding this issue is taken
                     # (#542) -- the rest can be dozens of other issues.
                     parts = select_parts_for_issue(
-                        get_result_parts(best_result), issue_num, series_name
+                        get_result_parts(best_result, cache=range_parts_cache if not best_accept else None),
+                        issue_num, series_name
                     )
                     # A pack holds more than this issue: a range post, or a
                     # range part of a split post. Only taken when the user
@@ -2053,15 +2054,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     elif downloads:
                         for part, primary_provider, download_url, fallback_urls in downloads:
                             # Already queued this exact file for an earlier issue.
-                            # Counted as a download and still stamped below: this
-                            # issue's file IS coming, so sending it on to the
-                            # lower-priority sources (which `download_count ==
-                            # gc_count_before` below decides) would be the
-                            # opposite of de-duplicating.
                             claimed_by = queued_download_urls.get(download_url)
                             if claimed_by:
-                                download_count += 1
-                                app_logger.warning(
+                                gc_duplicate = True
+                                app_logger.debug(
                                     f"Skipping duplicate download for {series_name} "
                                     f"#{issue_num}: same file already queued for "
                                     f"{claimed_by} ({download_url}) {search_context}"
@@ -2129,7 +2125,13 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
 
                             download_count += 1
                             app_logger.info(f"Queued download for {series_name} #{issue_num}: {filename} {search_context}")
-                        _mark_queued(item)
+                        # A real submission is stamped. Retain the existing
+                        # stamp for an individually matched duplicate, but a
+                        # duplicate pack does not prove it contains this issue.
+                        if download_count > gc_count_before or not any(
+                            is_pack_download(part, tier) for part, *_ in downloads
+                        ):
+                            _mark_queued(item)
 
                         # Record the downloaded range to skip subsequent issues it
                         # covers. Of a split post only the parts' own ranges were
@@ -2198,7 +2200,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
 
                 # Fallback sources: GetComics queued nothing for this issue,
                 # so try each lower-priority source before moving on.
-                if not dry_run and download_count == gc_count_before:
+                if not dry_run and download_count == gc_count_before and not gc_duplicate:
                     for src_name, src_label, src_try in post_sources:
                         u = src_try(
                             series_name, issue_num,

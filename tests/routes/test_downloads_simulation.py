@@ -368,7 +368,7 @@ PACK_PAGE_HTML = """
 </section></body></html>"""
 
 
-def _simulate_supergirl(issue_numbers, live=None, cooldown=0):
+def _simulate_supergirl(issue_numbers, live=None, cooldown=0, packs=True):
     """Simulate Supergirl Vol. 4 with the pack only in the scrape index.
     Returns (live queries asked, simulation rows)."""
     import contextlib
@@ -393,7 +393,7 @@ def _simulate_supergirl(issue_numbers, live=None, cooldown=0):
             ("routes.downloads.get_series_alias_list", []),
             ("routes.downloads.match_issues_to_collection", {}),
             ("models.usenet.usenet_enabled_and_configured", False),
-            ("core.config.is_download_packs_enabled", True),
+            ("core.config.is_download_packs_enabled", packs),
             ("models.getcomics.lookup_series_urls", []),
             ("models.getcomics.search_scrape_index", [SUPERGIRL_PACK]),
             ("models.getcomics.provider_cooldown_remaining", cooldown),
@@ -431,3 +431,11 @@ def test_simulation_records_a_rate_limited_search_not_the_pack():
     assert row["status"] == "search_failed"
     assert row["best_fallback"] is None and row["best_accept"] is None
     assert "429" in row["search_failure"]
+
+
+def test_simulation_does_not_fetch_index_pack_parts_when_packs_are_off():
+    with patch("routes.downloads.get_result_parts") as parts:
+        asked, rows = _simulate_supergirl(["20", "40"], packs=False)
+    assert asked and [r["issue"] for r in rows] == ["20", "40"]
+    parts.assert_not_called()
+    assert all(not r["best_accept"] and not r["best_fallback"] for r in rows)

@@ -4,21 +4,17 @@
   of its range (#558). The sitemap and scrape index dropped every range pack,
   and the live search finds one only for an issue number in its title, so
   "Supergirl Vol. 4 #1 – 80" was found for #1 and #80 but never for #2–#79.
-  The best range pack those indexes hold for the issue is now kept as the
-  fallback; a single issue the live search finds still wins over it, the
-  pack is not used when the live search could not be completed (it is
-  recorded as a failed search and tried again), and it is still only
-  downloaded with Download Packs on.
-  The other missing issues a queued pack covers are now held off for the
-  same 7 days as the issue that queued it, so a pack that never lands in
-  the library is not queued again night after night, once per issue. The
-  covered ranges are kept per series rather than per name, so a pack for
-  "Supergirl" Vol. 4 no longer hides a missing Vol. 7 issue. Reading-list
-  entries have no series, so their ranges are kept per series name and the
-  year the volume began (CBL's Volume, or the year of a Metron or ComicVine
-  import). An entry without that year is not skipped by range; within one
-  run, one that resolves to a file already queued is still skipped as a
-  duplicate.
+  Indexed packs are considered alongside live results, using the wanted
+  series and its aliases; a single issue still wins. When the live search
+  fails, indexed packs are held back so the issue can be tried again.
+  With Download Packs off, a pack found only in the index does not trigger
+  a post fetch just to discard it.
+  A pack's advertised range skips other issues of the same volume for
+  this sweep only. If the file never arrives or an issue is missing from it,
+  those issues can be searched again the next night. Reading-list entries
+  without a volume start year are checked individually to avoid skipping
+  another volume. When they resolve to the same pack, its parts are reused
+  and only actual submissions count toward the sweep's download limit.
 
 - GetComics Auto-Download no longer skips an issue that has a cover date but
   no store date (#910). It was counted as "not released yet" every night, so

@@ -3,16 +3,15 @@
 Once a pack is queued, the other wanted issues it holds are skipped for the
 rest of the run (``downloaded_ranges``). Three things keep that skip honest:
 
-* a skipped issue is stamped like the issue that queued the pack, or a pack
-  that never lands in the library is queued again on the next run for the
-  next issue it holds (#558);
+* a title/range is not proof of filing or even a successful download: a
+  skipped issue may need a single from the next sweep, so it is not stamped;
 * ranges are kept per series id, not per name: "Supergirl" Vol. 4 and Vol. 7
   are both called "Supergirl", and Vol. 4's pack must not hide a Vol. 7 issue;
 * a reading-list item has no series id, so it is keyed by its name and the
   year its volume began (``range_volume_year``, tested in
   tests/integration/test_reading_list_wanted.py). Two entries called
-  "Supergirl" can be different volumes, and with the stamp above a
-  wrong-volume skip would hold the second one off for good, so an item
+  "Supergirl" can be different volumes, so a wrong-volume skip would
+  hide a genuine missing issue. An item
   without that year neither reads nor records a range. A second entry that
   resolves to the same file in the same run is caught by
   ``queued_download_urls`` instead.
@@ -57,25 +56,21 @@ def _range_calls(func_node):
     ]
 
 
-def test_a_range_skipped_issue_is_stamped(func_node):
-    heads = [
-        node for node in ast.walk(func_node)
-        if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Name) and node.test.id == "skip_for_range"
-    ]
-    assert len(heads) == 1, "the range skip disappeared"
-    stamps = [
-        stmt for stmt in heads[0].body
-        if isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "not dry_run"
-        and any(
-            isinstance(c, ast.Call) and getattr(c.func, "id", None) == "_mark_queued"
-            for c in ast.walk(stmt)
-        )
-    ]
-    assert stamps, (
-        "an issue skipped as covered by a queued pack is not stamped, so the "
-        "same pack is queued again on the next run if it never lands"
-    )
+def test_a_range_skip_is_only_for_this_sweep(func_node):
+    skips = [node for node in ast.walk(func_node) if isinstance(node, ast.If)
+             and ast.unparse(node.test) == "skip_for_range"]
+    assert len(skips) == 1
+    assert not any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_mark_queued"
+                   for stmt in skips[0].body for n in ast.walk(stmt))
+
+
+def test_a_suppressed_duplicate_does_not_consume_the_download_cap(func_node):
+    duplicates = [node for node in ast.walk(func_node) if isinstance(node, ast.If)
+                  and ast.unparse(node.test) == "claimed_by"]
+    assert len(duplicates) == 1
+    assert not any(isinstance(n, ast.Name) and n.id == "download_count"
+                   and isinstance(n.ctx, ast.Store)
+                   for stmt in duplicates[0].body for n in ast.walk(stmt))
 
 
 def test_ranges_are_kept_per_series_id(func_node):

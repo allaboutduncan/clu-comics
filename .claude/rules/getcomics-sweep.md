@@ -176,9 +176,13 @@ Knights 010": 20 copies, 1.19 GB, in 106 seconds.
   split post serves several different parts from one page (#542) and taking a
   different part per issue is correct. `downloaded_ranges` cannot cover this
   case: it records only a labelled split part or a `range fallback` tier, and
-  the incident was an unlabelled ACCEPT part. A suppressed duplicate still
-  counts as a download and still stamps `_mark_queued`, or the issue would be
-  handed on to the lower-priority sources while its file is already in flight.
+  the incident was an unlabelled ACCEPT part. A suppressed duplicate does not consume the sweep's download
+  cap and does not fall through to another provider. An individually matched
+  file can still stamp its issue. A pack title or label is not a receipt for
+  every issue in the file: only the entry that actually queued the pack is
+  stamped, and the range hint expires with the sweep. Reading-list entries
+  without a trusted volume year still get their own search; only previously
+  resolved parts are reused, never the previous issue's selected part.
 
 #### The sitemap index: one row per page, one visit per page
 

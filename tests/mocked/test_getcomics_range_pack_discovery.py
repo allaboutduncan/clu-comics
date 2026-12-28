@@ -4,7 +4,7 @@ The sitemap candidates and the scrape index only returned ACCEPTs, and a range
 pack scores at most 39, so both dropped "Supergirl Vol. 4 #1 – 80 + Annuals
 (1996-2003)". The live search finds it only for a query whose number is in the
 title (#1, #80), so #2 to #79 never saw the post even when it was the only one
-that held them. Those routes now hold on to their best FALLBACK and add it to
+that held them. Those routes now keep their distinct FALLBACKs and add them to
 what the live search returned: the sweep's own scoring then picks it, and a
 single issue the live search found still wins over it.
 """
@@ -173,7 +173,8 @@ def test_a_tie_between_sitemap_packs_keeps_the_first_candidate():
         results = gc.search_getcomics_for_issue(
             series_name="Supergirl", issue_num="20", series_volume=4,
             series_year=1996, series_aliases=[])
-    assert [r["link"] for r in results] == [first]
+    assert [r["link"] for r in results] == [first, second]
+    assert _choose(results, "20") == (first, "FALLBACK")
 
 
 def _failed(rate_limited=False):
@@ -230,3 +231,68 @@ class TestLiveSearchNotCompleted:
         assert list(results) == []
         assert results.rate_limited
         assert "429" in gc.search_failure_detail(results)
+
+
+def test_all_distinct_index_packs_reach_the_caller_in_order():
+    rows = [dict(_index_row(), url=url) for url in ["post/a", "post/b", "post/a"]]
+    results = _search("20", _nothing, index_rows=rows)
+    assert [r["link"] for r in results] == ["post/a", "post/b"]
+
+
+def test_sitemap_alias_and_base_lookup_use_the_callers_scoring_context():
+    canonical = "Amazing Spider-Man"
+    alias = "Friendly Archive"
+    alias_url = "https://example.invalid/alias"
+    base_rows = [
+        {"title": "Spider-Man #40 (2000)", "url": "base/wrong-single"},
+        {"title": "Spider-Man #1-98 (1999-2002)", "url": "base/wrong-pack"},
+        {"title": "Amazing Spider-Man #1-50 (1999-2002)", "url": "base/genuine"},
+    ]
+
+    def rows(criteria, limit):
+        return base_rows if criteria.series_norm == "Spider-Man" else []
+
+    with patch.object(gc, "lookup_series_urls", return_value=[{"full_url": alias_url}]), \
+            patch.object(gc, "search_scrape_index", side_effect=rows), \
+            patch.object(gc, "scraper") as scraper, patch.object(gc.time, "sleep"), \
+            patch.object(gc, "search_getcomics", return_value=gc.SearchResults()), \
+            patch.object(gc, "score_getcomics_result", wraps=gc.score_getcomics_result) as score:
+        scraper.get.return_value = _page(alias + " #1-60 (1999-2002)")
+        results = gc.search_getcomics_for_issue(
+            canonical, "40", issue_year=2000, series_year=1999,
+            series_aliases=[alias], publisher_name="Marvel",
+        )
+    assert [r["link"] for r in results] == [alias_url, "base/genuine"]
+    assert all(call.args[1] == canonical and call.kwargs["series_aliases"] == [alias]
+               and call.kwargs["publisher_name"] == "Marvel" for call in score.call_args_list)
+
+
+def test_distinct_sitemap_listing_entries_keep_their_own_links():
+    url = "https://example.invalid/list"
+    entries = [(f"Supergirl Vol. 4 #1-{n} (1996-2003)", f"https://example.invalid/{n}")
+               for n in (40, 80)]
+    html = "".join(f'<div class="post-content"><h5><a href="entry">{title}</a></h5>'
+                   f'<div class="aio-pulse"><a title="PIXELDRAIN" href="{file}">PIXELDRAIN</a>'
+                   f'</div></div>' for title, file in entries)
+    with patch.object(gc, "scraper") as scraper:
+        scraper.get.return_value = MagicMock(status_code=200, text=html)
+        held = []
+        assert gc.scrape_and_score_candidate(url, "Supergirl", "20", None, 4, 1996,
+                                             fallbacks=held) is None
+    assert [(r["link"], r["links"]["pixeldrain"]) for r, _ in held] == [
+        (f"{url}#{gc._slugify_entry_title(title)}", file) for title, file in entries]
+
+
+def test_cached_range_parts_are_selected_afresh_and_failures_are_not_cached():
+    page = {"link": "https://example.invalid/list#one", "download_url": "stored/one"}
+    parts = [{"label": f"Supergirl #{n}", "links": {"pixeldrain": f"file/{n}"}} for n in (2, 3)]
+    cache = {}
+    with patch.object(gc, "get_download_parts", side_effect=[[], parts, [], []]) as resolve:
+        assert not gc.get_result_parts(page, cache=cache)
+        for n in (2, 3):
+            (part,) = gc.select_parts_for_issue(gc.get_result_parts(page, cache=cache), n, "Supergirl")
+            assert part["links"]["pixeldrain"] == f"file/{n}"
+        assert resolve.call_count == 2
+        assert not gc.get_result_parts(dict(page, link=page["link"] + "-two"), cache=cache)
+        assert not gc.get_result_parts(dict(page, download_url="stored/different"), cache=cache)
+        assert resolve.call_count == 4

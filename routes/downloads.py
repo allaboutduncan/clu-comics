@@ -453,6 +453,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                 continue
 
             results = search_getcomics_for_issue(
+                publisher_name=publisher_name, include_unresolved_packs=packs_allowed,
                 series_name=series_name,
                 issue_num=issue_num,
                 issue_year=issue_year,
