@@ -10,14 +10,21 @@ from dataclasses import dataclass, field
 import logging
 import sqlite3
 
+import threading
 import time
+
+import requests
+
 from core.app_logging import app_logger
 from core.download_utils import (
     is_cloudflare_challenge as _is_cloudflare_challenge,
     close_quietly,
     replace_session,
+    note_provider_rate_limited,
+    provider_cooldown_remaining,
 )
 from core import flaresolverr
+from core.search_pacer import SearchPacer, retry_after_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -674,6 +681,142 @@ def _make_scraper():
 scraper = _make_scraper()
 
 
+# ── Live search: one limiter, retries, and a failure that is not "no results" ──
+#
+# getcomics.org answers a burst of searches with 429. That used to be logged
+# and returned as [], which the sweep recorded as "no results" every night
+# (#914). Three things, all needed:
+#
+# - Every search request, from every thread, takes its turn at _search_pacer.
+# - A 429, a 5xx or a dropped connection is retried after Retry-After (else a
+#   backoff). All waiting happens in the pacer, so the other workers wait too.
+# - A search that still could not be asked is reported as *failed*
+#   (SearchResults.failed), never as an empty result.
+#
+# When the retries are spent on 429s the whole client stands down for
+# SEARCH_COOLDOWN_SECONDS (the provider-cooldown rule the downloads use):
+# later searches fail at once instead of each burning its own retries, and the
+# sweep records them as search_failed, to be searched again next time.
+SEARCH_PROVIDER = "getcomics_search"
+SEARCH_MAX_ATTEMPTS = 3
+SEARCH_BACKOFF_SECONDS = (15, 45)        # before attempt 2 and attempt 3
+SEARCH_RETRY_AFTER_CAP = 120
+SEARCH_COOLDOWN_SECONDS = 300
+_search_pacer = SearchPacer(base_interval=1.0, max_interval=8.0)
+_search_cooldown_lock = threading.Lock()
+
+
+class SearchResults(list):
+    """A list of search results that also says whether the search was asked.
+
+    ``failed`` is True when a search could not be completed, so "nothing came
+    back" must not be read as "nothing is there". From ``search_getcomics`` it
+    means page 1 was never fetched; from ``search_getcomics_for_issue`` it
+    means at least one of ``total_queries`` live queries failed
+    (``failed_queries`` of them), and the list holds what the others returned.
+    """
+
+    failed = False
+    rate_limited = False
+    failed_queries = 0
+    total_queries = 0
+
+
+class _SearchUnavailable(Exception):
+    def __init__(self, message, rate_limited=False):
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
+def search_failure_detail(results):
+    """Why a search's answer is incomplete, or None when it was fully asked.
+
+    The sweep and the simulation both call this, on whatever
+    ``search_getcomics_for_issue`` returned, before deciding between "no
+    results"/"no match" and "search failed".
+    """
+    if not getattr(results, "failed", False):
+        return None
+    why = ("GetComics is rate limiting (HTTP 429)"
+           if getattr(results, "rate_limited", False) else "the request failed")
+    total = getattr(results, "total_queries", 0)
+    if total:
+        failed = getattr(results, "failed_queries", 0)
+        return f"{failed} of {total} searches not completed: {why}"
+    return f"Search not completed: {why}"
+
+
+def _stand_search_down(seconds):
+    """Start the search cooldown, announcing it only on the transition."""
+    with _search_cooldown_lock:
+        already = provider_cooldown_remaining(SEARCH_PROVIDER) > 0
+        note_provider_rate_limited(SEARCH_PROVIDER, seconds)
+    if not already:
+        app_logger.warning(
+            f"GetComics is rate limiting searches (HTTP 429 after "
+            f"{SEARCH_MAX_ATTEMPTS} attempts). Standing down for {int(seconds)}s; "
+            f"searches until then are recorded as failed, not as 'no results'."
+        )
+
+
+def _fetch_search_page(url, params, page):
+    """One search page, paced and retried. Returns the response or raises
+    ``_SearchUnavailable``; any other exception is the caller's to report."""
+    remaining = provider_cooldown_remaining(SEARCH_PROVIDER)
+    if remaining > 0:
+        raise _SearchUnavailable(
+            f"search is standing down for another {int(remaining)}s after HTTP 429",
+            rate_limited=True,
+        )
+
+    for attempt in range(1, SEARCH_MAX_ATTEMPTS + 1):
+        last_attempt = attempt == SEARCH_MAX_ATTEMPTS
+        backoff = SEARCH_BACKOFF_SECONDS[min(attempt, len(SEARCH_BACKOFF_SECONDS)) - 1]
+        _search_pacer.wait_turn()
+        try:
+            resp = scraper.get(url, params=params, timeout=30)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if last_attempt:
+                raise _SearchUnavailable(f"{type(e).__name__}: {e}")
+            logger.debug(f"Search page {page} attempt {attempt} failed ({e}); retrying in {backoff}s")
+            _search_pacer.hold(backoff)
+            continue
+
+        # A challenged search used to end the whole search in the except
+        # of the caller. Clear it once with the bundled FlareSolverr (the shared
+        # scraper keeps the clearance for later pages and searches).
+        challenged = _is_cloudflare_challenge(resp)
+        if challenged and flaresolverr.clear_challenge(url, scraper, context="search"):
+            logger.info(f"Cloudflare challenge on search page {page}; retrying with FlareSolverr clearance")
+            _search_pacer.wait_turn()
+            resp = scraper.get(url, params=params, timeout=30)
+            challenged = _is_cloudflare_challenge(resp)
+            if challenged:
+                flaresolverr.note_still_challenged(url, "search")
+
+        status = resp.status_code if isinstance(resp.status_code, int) else 200
+        if status == 429:
+            wait = retry_after_seconds(resp.headers, backoff, SEARCH_RETRY_AFTER_CAP)
+            _search_pacer.note_rate_limited(wait)
+            if last_attempt:
+                _stand_search_down(max(SEARCH_COOLDOWN_SECONDS, wait))
+                raise _SearchUnavailable("HTTP 429 Too Many Requests", rate_limited=True)
+            logger.debug(f"Search page {page} attempt {attempt}: HTTP 429; retrying in {wait:.0f}s")
+            continue
+        # A challenge page is often a 503; retrying it without a clearance
+        # gets the same page, so only a plain server error is retried.
+        if 500 <= status < 600 and not challenged:
+            if last_attempt:
+                raise _SearchUnavailable(f"HTTP {status}")
+            logger.debug(f"Search page {page} attempt {attempt}: HTTP {status}; retrying in {backoff}s")
+            _search_pacer.hold(backoff)
+            continue
+
+        resp.raise_for_status()
+        _search_pacer.note_success()
+        return resp
+
+
 def search_getcomics(query: str, max_pages: int = 3) -> list:
     """
     Search getcomics.org and return list of results.
@@ -684,9 +827,11 @@ def search_getcomics(query: str, max_pages: int = 3) -> list:
         max_pages: Maximum number of pages to search (default 3)
 
     Returns:
-        List of dicts with keys: title, link, image
+        ``SearchResults`` (a list) of dicts with keys: title, link, image.
+        ``.failed`` is True when page 1 could not be fetched: an empty list
+        then means "could not ask", not "no results".
     """
-    results = []
+    results = SearchResults()
     base_url = "https://getcomics.org"
 
     for page in range(1, max_pages + 1):
@@ -695,17 +840,7 @@ def search_getcomics(query: str, max_pages: int = 3) -> list:
             params = {"s": query}
 
             logger.info(f"Searching getcomics.org page {page}: {query}")
-            resp = scraper.get(url, params=params, timeout=30)
-            # A challenged search used to end the whole search in the except
-            # below. Clear it once with the bundled FlareSolverr (the shared
-            # scraper keeps the clearance for later pages and searches).
-            if (_is_cloudflare_challenge(resp)
-                    and flaresolverr.clear_challenge(url, scraper, context="search")):
-                logger.info(f"Cloudflare challenge on search page {page}; retrying with FlareSolverr clearance")
-                resp = scraper.get(url, params=params, timeout=30)
-                if _is_cloudflare_challenge(resp):
-                    flaresolverr.note_still_challenged(url, "search")
-            resp.raise_for_status()
+            resp = _fetch_search_page(url, params, page)
 
             soup = BeautifulSoup(resp.text, 'html.parser')
 
@@ -739,7 +874,18 @@ def search_getcomics(query: str, max_pages: int = 3) -> list:
 
             logger.info(f"Found {len(articles)} results on page {page}")
 
+        except _SearchUnavailable as e:
+            if page == 1:
+                results.failed = True
+                results.rate_limited = e.rate_limited
+            # While rate limited every search fails the same way: the cooldown
+            # was announced once, so this line is DEBUG.
+            log = logger.debug if e.rate_limited else logger.error
+            log(f"Search page {page} for '{query}' not completed: {e}")
+            break
         except Exception as e:
+            if page == 1:
+                results.failed = True
             logger.error(f"Error fetching/parsing page {page}: {e}")
             break
 
@@ -6034,17 +6180,22 @@ def search_getcomics_for_issue(
         series_volume: Volume number of the series (e.g., 5 for Vol 5) - optional
         series_year: Volume year of the series (e.g., 2024 for "Flash Gordon 2024") - optional
         search_variants: List of variant keywords to include in search - optional
-        rate_limit: Seconds to wait between searches (default 2)
+        rate_limit: Unused, kept for callers that pass it. Every live search
+                    takes its turn at the shared ``_search_pacer`` instead; a
+                    sleep in each worker did not space the workers against
+                    each other (#914).
         series_aliases: Optional list of GetComics search aliases for the series
                         (e.g., ["2000AD"] for "2000 AD"). Used as alternate series
                         names in the live-search queries so alias-named posts are
                         found. If None, aliases are loaded from the DB.
 
     Returns:
-        list: Combined search results from GetComics (deduplicated), or empty list if none found
+        list: Combined search results from GetComics (deduplicated), or empty list if none found.
+        When the live search ran it is a ``SearchResults``: ``.failed`` says
+        that some query could not be completed (see ``search_failure_detail``),
+        so an empty or unaccepted list is not proof the issue is not there.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    import threading
 
     if not series_name or not issue_num:
         return []
@@ -6224,12 +6375,22 @@ def search_getcomics_for_issue(
     all_results = []
     results_lock = threading.Lock()
     search_semaphore = threading.Semaphore(3)
+    # [queries sent, queries not completed, any of them rate limited]
+    outcome = {"total": 0, "failed": 0, "rate_limited": False}
+
+    def _note_outcome(query_results):
+        with results_lock:
+            outcome["total"] += 1
+            if getattr(query_results, "failed", False):
+                outcome["failed"] += 1
+                if getattr(query_results, "rate_limited", False):
+                    outcome["rate_limited"] = True
 
     def _run_query(query):
         with search_semaphore:
             app_logger.info(f"🔍 Searching GetComics: {query} {search_context}")
-            time.sleep(rate_limit)
             query_results = search_getcomics(query, max_pages=1)
+            _note_outcome(query_results)
             if query_results:
                 with results_lock:
                     seen_links = {r["link"] for r in all_results}
@@ -6257,8 +6418,8 @@ def search_getcomics_for_issue(
                 variant_query_parts[-1:-1] = search_variants
                 variant_query = " ".join(variant_query_parts)
                 app_logger.info(f"🔍 Variant search: {variant_query}")
-                time.sleep(rate_limit)
                 variant_results = search_getcomics(variant_query, max_pages=1)
+                _note_outcome(variant_results)
                 if variant_results:
                     with results_lock:
                         seen_links = {r["link"] for r in results}
@@ -6291,4 +6452,13 @@ def search_getcomics_for_issue(
         index_thread = threading.Thread(target=_background_index, daemon=True)
         index_thread.start()
 
-    return results
+    answer = SearchResults(results)
+    answer.total_queries = outcome["total"]
+    answer.failed_queries = outcome["failed"]
+    answer.failed = outcome["failed"] > 0
+    answer.rate_limited = outcome["rate_limited"]
+    if answer.failed:
+        # Per issue, so DEBUG; the sweep records the outcome and the cooldown
+        # is announced once at WARNING.
+        app_logger.debug(f"   {search_failure_detail(answer)} {search_context}")
+    return answer

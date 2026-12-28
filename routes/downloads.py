@@ -24,6 +24,7 @@ from core.database import (
 )
 from models.getcomics import (
     search_getcomics_for_issue,
+    search_failure_detail,
     get_result_parts,
     select_parts_for_issue,
     is_pack_download,
@@ -148,6 +149,14 @@ def api_getcomics_search():
 
     try:
         results = search_getcomics(query)
+        if not results and getattr(results, "failed", False):
+            # Not an empty result list: the search could not be asked (#914).
+            return jsonify({
+                "success": False,
+                "error": "GetComics search could not be completed"
+                         + (" (rate limited, try again in a few minutes)"
+                            if getattr(results, "rate_limited", False) else ""),
+            }), 503
 
         series_aliases = get_series_alias_list(series_name) if series_name else []
         if not (series_name and _query_mentions_series(query, series_name, series_aliases)):
@@ -452,6 +461,9 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                 series_aliases=series_aliases,
                 collected_series=collected_series,
             )
+            # Same rule as the sweep: a search that could not be completed is
+            # not "no results" (#914).
+            search_failure = search_failure_detail(results)
 
             if not results:
                 simulation_results.append({
@@ -463,7 +475,9 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                         "series_year": series_year, "search_variants": search_variants,
                     },
                     "best_accept": None, "best_fallback": None,
-                    "all_results": [], "status": "no_results",
+                    "all_results": [],
+                    "status": "search_failed" if search_failure else "no_results",
+                    "search_failure": search_failure,
                 })
                 continue
 
@@ -606,7 +620,9 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                         "series_year": series_year, "search_variants": search_variants,
                     },
                     "best_accept": None, "best_fallback": None,
-                    "all_results": scored_results, "status": "no_match",
+                    "all_results": scored_results,
+                    "status": "search_failed" if search_failure else "no_match",
+                    "search_failure": search_failure,
                 })
 
     return simulation_results
@@ -671,6 +687,8 @@ def api_getcomics_simulate():
         no_results_count = sum(1 for r in all_results if r.get('status') == 'no_results')
         # Counted in no_match too: with Download Packs off, nothing is downloaded.
         pack_skipped_count = sum(1 for r in all_results if r.get('status') == 'pack_skipped')
+        # Counted in no_match too (nothing would be downloaded), but not a miss.
+        search_failed_count = sum(1 for r in all_results if r.get('status') == 'search_failed')
 
         return jsonify({
             "success": True,
@@ -683,6 +701,7 @@ def api_getcomics_simulate():
                 "no_match_count": no_match_count,
                 "no_results_count": no_results_count,
                 "pack_skipped_count": pack_skipped_count,
+                "search_failed_count": search_failed_count,
                 "shown_in_response": len(limited_results),
                 "target_series": target_series_name,
             }

@@ -588,6 +588,7 @@
       duplicate: 'Queued (same file as another issue)',
       no_results: 'No search results',
       no_match: 'No matching result',
+      search_failed: 'Search not completed (will be searched again)',
       no_part_matched: 'Post had no part for this issue',
       pack_skipped: 'Only a pack found (Download Packs is off)',
       no_link: 'No download link',
@@ -623,7 +624,9 @@
     const RUN_FILTERS = [
       { value: '', label: 'All' }, { value: 'queued', label: 'Queued' },
       { value: 'downloaded', label: 'Downloaded' }, { value: 'failed', label: 'Failed' },
-      { value: 'not_found', label: 'Not found' }, { value: 'missing', label: 'Still missing' },
+      { value: 'not_found', label: 'Not found' },
+      { value: 'search_failed', label: 'Search failed' },
+      { value: 'missing', label: 'Still missing' },
     ];
 
     let runsLoaded = false;
@@ -699,6 +702,10 @@
       }
       if (run.kind === 'getcomics') {
         chips.appendChild(chip('Not found', t.not_found || 0, 'bg-warning text-dark'));
+        // Searches the site refused (HTTP 429) or that errored: not misses.
+        if (t.search_failed) {
+          chips.appendChild(chip('Search failed', t.search_failed, 'bg-secondary'));
+        }
       }
       const skippedTotal = Object.keys(COUNT_LABELS).reduce((n, k) => n + (counts[k] || 0), 0);
       if (skippedTotal) {

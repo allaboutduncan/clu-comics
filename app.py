@@ -1331,6 +1331,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
         from models.getcomics import (
             search_getcomics,
             search_getcomics_for_issue,
+            search_failure_detail,
             get_result_parts,
             select_parts_for_issue,
             is_pack_download,
@@ -1757,7 +1758,11 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     search_variants=search_variants,
                     series_aliases=series_aliases,
                     collected_series=collected_series,
-                ) or []
+                )
+                # A search that could not be completed (HTTP 429, a 5xx) is
+                # not a miss. Read it before `or []` drops the answer's flags.
+                search_failure = search_failure_detail(results)
+                results = results or []
 
                 if not results:
                     if dry_run:
@@ -1778,13 +1783,18 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             "best_accept": None,
                             "best_fallback": None,
                             "all_results": [],
-                            "status": "no_results",
+                            "status": "search_failed" if search_failure else "no_results",
+                            "search_failure": search_failure,
                         })
                     # Not `continue`: an empty search is exactly when the
                     # fallback sources below are needed. With no results the
                     # scoring finds nothing and `elif results` keeps this miss
                     # from being relabelled as "none accepted".
-                    gc_miss = (download_runs.OUTCOME_NO_RESULTS, None)
+                    gc_miss = (
+                        (download_runs.OUTCOME_SEARCH_FAILED, search_failure)
+                        if search_failure
+                        else (download_runs.OUTCOME_NO_RESULTS, None)
+                    )
 
                 # Score results and find best match.
                 # Two-tier: ACCEPT (direct match) beats FALLBACK (range pack).
@@ -2134,9 +2144,18 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     app_logger.debug(
                         f"No good match found for {series_name} #{issue_num} {search_context}"
                     )
+                    # Some queries never ran, so the one that would have
+                    # returned the issue may be among them: not a real miss.
                     gc_miss = (
-                        download_runs.OUTCOME_NO_MATCH,
-                        f"{len(results)} result(s), none accepted",
+                        (
+                            download_runs.OUTCOME_SEARCH_FAILED,
+                            f"{len(results)} result(s), none accepted; {search_failure}",
+                        )
+                        if search_failure
+                        else (
+                            download_runs.OUTCOME_NO_MATCH,
+                            f"{len(results)} result(s), none accepted",
+                        )
                     )
                     if dry_run:
                         best_score_val = scored_results[0]["score"] if scored_results else 0
@@ -2157,7 +2176,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             "best_accept": None,
                             "best_fallback": None,
                             "all_results": scored_results,
-                            "status": "no_match",
+                            "status": "search_failed" if search_failure else "no_match",
+                            "search_failure": search_failure,
                         })
 
                 # Fallback sources: GetComics queued nothing for this issue,

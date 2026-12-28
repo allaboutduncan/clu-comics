@@ -58,6 +58,28 @@ class TestGetcomicsSearch:
         resp = client.get("/api/getcomics/search?q=batman")
         assert resp.status_code == 500
 
+    def test_a_rate_limited_search_is_an_error_not_an_empty_list(self, client):
+        """#914: the modal must not say "no results" for a search never asked."""
+        from models.getcomics import SearchResults
+
+        failed = SearchResults()
+        failed.failed = True
+        failed.rate_limited = True
+        with patch("models.getcomics.search_getcomics", return_value=failed):
+            resp = client.get("/api/getcomics/search?q=batman")
+        assert resp.status_code == 503
+        data = resp.get_json()
+        assert data["success"] is False
+        assert "rate limited" in data["error"]
+
+    def test_a_search_that_found_nothing_is_still_a_success(self, client):
+        from models.getcomics import SearchResults
+
+        with patch("models.getcomics.search_getcomics", return_value=SearchResults()):
+            resp = client.get("/api/getcomics/search?q=batman")
+        assert resp.status_code == 200
+        assert resp.get_json()["results"] == []
+
 
 class TestGetcomicsSearchScoring:
     """The search modal ranks by the same scorer the auto-download uses."""

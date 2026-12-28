@@ -250,3 +250,54 @@ def test_simulation_skips_dcpp_ranked_below_getcomics():
                                   target_series_name=None)
 
     dcpp_try.assert_not_called()
+
+
+def _simulate_one(answer):
+    import contextlib
+    import routes.downloads as dl
+
+    issues = [{"number": "1", "store_date": "2000-01-01"}]
+    with contextlib.ExitStack() as stack:
+        for target, value in [
+            ("routes.downloads.get_all_mapped_series", [_series(1)]),
+            ("routes.downloads.get_issues_for_series", issues),
+            ("routes.downloads.get_manual_status_for_series", {}),
+            ("routes.downloads.get_series_alias_list", []),
+            ("routes.downloads.match_issues_to_collection", {}),
+            ("routes.downloads.search_getcomics_for_issue", answer),
+            ("models.usenet.usenet_enabled_and_configured", False),
+        ]:
+            stack.enter_context(patch(target, return_value=value))
+        return dl._run_wanted_simulation(
+            limit=10, target_series_id=None, target_series_name=None)
+
+
+def _failed_answer(results=()):
+    from models.getcomics import SearchResults
+
+    answer = SearchResults(results)
+    answer.failed = True
+    answer.rate_limited = True
+    answer.failed_queries = 2
+    answer.total_queries = 5
+    return answer
+
+
+def test_simulation_reports_a_failed_search_not_no_results():
+    """#914: the simulation follows the sweep, so a rate-limited search is not
+    shown as an issue GetComics does not have."""
+    (row,) = _simulate_one(_failed_answer())
+    assert row["status"] == "search_failed"
+    assert "2 of 5 searches" in row["search_failure"]
+
+
+def test_simulation_reports_a_failed_search_when_nothing_was_accepted():
+    (row,) = _simulate_one(_failed_answer([{"title": "Unrelated Book #9", "link": "u"}]))
+    assert row["status"] == "search_failed"
+
+
+def test_simulation_still_reports_a_real_empty_search():
+    (row,) = _simulate_one([])
+    assert row["status"] == "no_results"
+    assert row["search_failure"] is None
+
