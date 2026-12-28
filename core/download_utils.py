@@ -53,6 +53,34 @@ def issue_number_to_int(issue_num) -> int | None:
         return None
 
 
+_ISO_DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
+
+
+def issue_release_date(issue) -> str | None:
+    """When an issue came out, as ``YYYY-MM-DD``: its store date, else its
+    cover date. ``None`` when it has neither.
+
+    The GetComics sweep and its simulation gate on this (#910). They used to
+    gate on ``store_date`` alone and skipped an issue without one as
+    "unreleased", while the Pull List, the Wanted page and the series page all
+    show it as missing. ComicVine and Metron have no store date for most older
+    books, so those gaps were never searched for.
+
+    Only the date part is returned, so the result compares against
+    ``date.today().isoformat()``: a stored "2026-12-27 00:00:00" sorts after
+    "2026-12-27" and would read as unreleased on its own release day. A value
+    that does not start with a date counts as absent.
+    """
+    for key in ('store_date', 'cover_date'):
+        value = issue.get(key)
+        if not value:
+            continue
+        match = _ISO_DATE.match(str(value).strip())
+        if match:
+            return match.group(0)
+    return None
+
+
 def is_cloudflare_challenge(response) -> bool:
     """Detect a Cloudflare managed / JS "Just a moment..." challenge response.
 

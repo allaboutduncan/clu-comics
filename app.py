@@ -106,7 +106,11 @@ from core.user_time import (
     user_offset_label,
     utc_now_iso,
 )
-from core.download_utils import issue_number_to_int, monitor_enabled
+from core.download_utils import (
+    issue_number_to_int,
+    issue_release_date,
+    monitor_enabled,
+)
 from core.thumbnail_cache import (
     thumbnail_cache_path,
     is_thumbnail_stale,
@@ -1513,7 +1517,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             for issue in issues:
                 issue_num = str(issue.get("number", ""))
                 status = issue_status.get(issue_num, {})
-                store_date = issue.get("store_date")
+                # Store date, else cover date (#910). Gating on the store
+                # date alone skipped most of the back catalogue as
+                # "unreleased": the providers have none for older books.
+                release_date = issue_release_date(issue)
 
                 # Skip if already found in collection
                 if status.get("found"):
@@ -1525,8 +1532,15 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     run.count(download_runs.COUNT_MANUAL)
                     continue
 
-                # Only process issues with store_date <= today (already released)
-                if not store_date or store_date > today:
+                # No date at all is an unscheduled solicitation as often as
+                # an old book, so it is not searched, but it is counted apart
+                # from the unreleased ones.
+                if not release_date:
+                    run.count(download_runs.COUNT_NO_DATE)
+                    continue
+
+                # Only process issues already released
+                if release_date > today:
                     run.count(download_runs.COUNT_UNRELEASED)
                     continue
 
@@ -1549,8 +1563,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     "series_id": series_id,
                     "series_name": series_name,
                     "issue_num": issue_num,
-                    # Get year from store_date or series (used in query and scoring)
-                    "issue_year": int(store_date[:4]) if store_date else series_year,
+                    # Year the issue came out (used in query and scoring)
+                    "issue_year": int(release_date[:4]),
                     "series_year": series_year,
                     "series_volume": series_volume,
                     "publisher_name": publisher_name,

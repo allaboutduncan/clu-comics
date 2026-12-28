@@ -338,7 +338,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
     # simulate. Without it, a no-target run does a live GetComics search + page
     # scrape for every wanted issue of every mapped series, synchronously in the
     # request thread (multi-minute hangs). Count only series we actually simulate.
-    from core.download_utils import issue_number_to_int
+    from core.download_utils import issue_number_to_int, issue_release_date
     simulated_series = 0
     # Ranges the simulation would download, keyed by series name — used to skip
     # subsequent issues a range pack covers, mirroring scheduled_getcomics_download.
@@ -385,13 +385,15 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
         for issue in issues:
             issue_num = str(issue.get("number", ""))
             status = issue_status.get(issue_num, {})
-            store_date = issue.get("store_date")
+            # Mirrors scheduled_getcomics_download: store date, else cover
+            # date; an issue with neither is not searched (#910).
+            release_date = issue_release_date(issue)
 
             if status.get("found"):
                 continue
             if issue_num in manual_status:
                 continue
-            if not store_date or store_date > today:
+            if not release_date or release_date > today:
                 continue
 
             # Skip issues covered by a range pack the simulation would download,
@@ -403,7 +405,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
             ):
                 continue
 
-            issue_year = int(store_date[:4]) if store_date else series_year
+            issue_year = int(release_date[:4])
 
             search_variants = [v.lower() for v in get_list("VARIANT_TYPES")]
 
