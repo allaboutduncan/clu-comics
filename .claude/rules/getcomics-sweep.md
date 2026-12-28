@@ -266,6 +266,54 @@ just **4 distinct files**, 35 stack traces, and not one success.
   restart costs one wasted request; one that outlives the outage would strand a
   provider that has long since recovered.
 
+#### A search that could not be asked is not "no results" (#914)
+
+getcomics.org answers a burst of live searches with HTTP 429.
+`search_getcomics` logged that and returned `[]`, and the sweep recorded the
+issue as `no_results` (or `no_match`, when only some query variants got
+through): 194 and 121 issues in one reported run, every night.
+
+- **Every live-search request takes its turn at one pacer**
+  (`models.getcomics._search_pacer`, `core/search_pacer.py`). The old
+  `time.sleep(rate_limit)` sat inside each of three workers and spaced nothing
+  across them. The pacer starts at one request a second, doubles its spacing
+  on a 429 (cap 8s) and recovers after 20 clean responses. `rate_limit=` on
+  `search_getcomics_for_issue` is ignored. The sitemap candidate scrapes and
+  the background indexer still pace themselves; the report had 429s on `?s=`
+  URLs only.
+- **A 429, a 5xx and a dropped connection are retried** (`_fetch_search_page`,
+  `SEARCH_MAX_ATTEMPTS`), after `Retry-After` when sent (capped), else
+  `SEARCH_BACKOFF_SECONDS`. The wait is a hold on the pacer, so the other
+  workers wait too. A challenge page that FlareSolverr could not clear is not
+  retried.
+- **Spent retries on a 429 stand the search down** for
+  `SEARCH_COOLDOWN_SECONDS` through the provider cooldown
+  (`SEARCH_PROVIDER`). Searches during it send nothing and fail at once, or a
+  throttled sweep would spend a minute of backoff on each remaining issue. One
+  WARNING on the transition; the per-search lines are DEBUG.
+- **The answer says whether it was asked.** `search_getcomics` and the live
+  tier of `search_getcomics_for_issue` return `SearchResults`, a list with
+  `failed`, `rate_limited`, `failed_queries` and `total_queries`. The sweep and
+  the simulation read it with `search_failure_detail(results)` **before**
+  `results or []`, which swaps an empty answer for a plain list. Tests that
+  mock the search with a plain list read as "not failed".
+- **`OUTCOME_SEARCH_FAILED` replaces both `no_results` and `no_match`** when
+  any query failed: a query that never ran may be the one that held the issue.
+  It is not counted in "Not found" (`ITEM_FILTERS`, the `not_found` tally); it
+  has its own chip and filter and stays in "Still missing". Nothing is stamped,
+  so the next sweep searches again. The fallback sources still run.
+- `/api/getcomics/search` answers 503 for a failed empty search, so the modal
+  shows an error and not "no results".
+- `tests/conftest.py` stubs `SearchPacer.wait_turn` and clears the cooldown
+  around every test; `@pytest.mark.real_pacing` opts back in.
+
+Tests: `tests/unit/test_search_pacer.py`,
+`tests/mocked/test_getcomics_search_rate_limit.py`, and the `search_failed`
+cases in `tests/unit/test_download_run_hooks.py`,
+`tests/integration/test_download_runs.py`,
+`tests/routes/test_downloads_simulation.py` and
+`tests/routes/test_downloads_routes.py`.
+
 ## GetComics Search Scoring System
 
 The GetComics download detection uses a scoring system in `models/getcomics.py` (`score_getcomics_result`) to match search results against wanted issues.

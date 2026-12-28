@@ -131,6 +131,46 @@ class TestGetComicsSweep:
         assert len(orelse) == 1 and isinstance(orelse[0], ast.If)
         assert ast.unparse(orelse[0].test) == "results"
 
+    def test_a_failed_search_is_read_before_the_answer_is_replaced(self):
+        """`search_getcomics_for_issue(...) or []` swaps an empty answer for a
+        plain list, which drops the flag saying the search was never completed
+        (#914). The flag must be read from the call's own result first."""
+        search = next(
+            n for n in ast.walk(self.fn)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "results"
+            and isinstance(n.value, ast.Call)
+            and ast.unparse(n.value.func) == "search_getcomics_for_issue"
+        )
+        failure = next(
+            n for n in ast.walk(self.fn)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "search_failure"
+        )
+        assert ast.unparse(failure.value) == "search_failure_detail(results)"
+        fallback = next(
+            n for n in ast.walk(self.fn)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "results"
+            and ast.unparse(n.value) == "results or []"
+        )
+        assert search.lineno < failure.lineno < fallback.lineno
+
+    def test_both_getcomics_misses_can_be_a_failed_search(self):
+        """No results *and* results-but-none-accepted: in both, queries that
+        never ran may have been the ones holding the issue."""
+        failed = [
+            n for n in ast.walk(self.fn)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "gc_miss"
+            and "OUTCOME_SEARCH_FAILED" in ast.unparse(n.value)
+        ]
+        assert len(failed) == 2
+        for n in failed:
+            assert isinstance(n.value, ast.IfExp)
+            assert ast.unparse(n.value.test) == "search_failure"
+        assert any("OUTCOME_NO_MATCH" in ast.unparse(n.value) for n in failed)
+
+    def test_the_simulation_asks_the_same_question(self):
+        fn = _func(_tree("routes/downloads.py"), "_run_wanted_simulation")
+        assert _calls(fn, "search_failure_detail")
+
     def test_per_issue_error_is_recorded(self):
         handlers = [
             h for n in ast.walk(self.fn) if isinstance(n, ast.Try)

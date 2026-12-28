@@ -5798,7 +5798,7 @@
                 const skipped = sim.status === 'pack_skipped' ? sim.skipped_pack
                     : (sim.status === 'no_part_matched' ? sim.unmatched_post : null);
                 const skippedLabel = sim.status === 'pack_skipped' ? 'PACK SKIPPED' : 'NO PART';
-                const decision = accept ? 'ACCEPT' : (fallback ? 'FALLBACK' : (skipped ? skippedLabel : (sim.status === 'no_results' ? 'NO RESULTS' : 'NO MATCH')));
+                const decision = accept ? 'ACCEPT' : (fallback ? 'FALLBACK' : (skipped ? skippedLabel : (sim.status === 'search_failed' ? 'SEARCH FAILED' : (sim.status === 'no_results' ? 'NO RESULTS' : 'NO MATCH'))));
                 const score = accept ? accept.score : (fallback ? fallback.score : (skipped ? skipped.score : (sim.all_results.length > 0 ? sim.all_results[0].score : '-')));
                 const decisionClass = accept ? 'text-bg-success' : (fallback ? 'text-bg-warning' : (skipped ? 'text-bg-info' : 'text-bg-secondary'));
                 const bestTitle = accept ? accept.result.title : (fallback ? fallback.result.title : (skipped ? skipped.title : '-'));

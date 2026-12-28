@@ -66,6 +66,10 @@ OUTCOME_NO_PART = "no_part_matched"
 OUTCOME_PACK_SKIPPED = "pack_skipped"
 OUTCOME_NO_LINK = "no_link"
 OUTCOME_ERROR = "error"
+# The search itself could not be completed (HTTP 429, a 5xx, a timeout). Not a
+# miss: nothing is known about the issue, and the next sweep searches again
+# (#914). Kept out of "not found" everywhere below for that reason.
+OUTCOME_SEARCH_FAILED = "search_failed"
 QUEUED_OUTCOMES = (OUTCOME_QUEUED, OUTCOME_DUPLICATE)
 
 # Skip counters (counted, never listed).
@@ -401,7 +405,8 @@ ITEM_FILTERS = {
     "queued": "outcome IN ('queued', 'duplicate')",
     "downloaded": "download_status IN ('complete', 'complete_no_move')",
     "failed": "download_status IN ('failed', 'interrupted')",
-    "not_found": "outcome NOT IN ('queued', 'duplicate')",
+    "not_found": "outcome NOT IN ('queued', 'duplicate', 'search_failed')",
+    "search_failed": "outcome = 'search_failed'",
     # What the run did not get: never queued, or queued and then failed or was
     # cancelled. A download still in flight is not "missing" yet.
     "missing": (
@@ -428,7 +433,8 @@ def _summarise(conn, run):
             SUM(download_status = 'failed') AS failed,
             SUM(download_status = 'cancelled') AS cancelled,
             SUM(download_status = 'interrupted') AS interrupted,
-            SUM(outcome NOT IN ('queued', 'duplicate')) AS not_found
+            SUM(outcome NOT IN ('queued', 'duplicate', 'search_failed')) AS not_found,
+            SUM(outcome = 'search_failed') AS search_failed
         FROM download_run_items WHERE run_id = ?
         """,
         (out["id"],),

@@ -359,6 +359,23 @@ class TestReadSide:
         got = dr.get_run(run.run_id, flt)
         assert [i["issue_number"] for i in got["items"]] == issues
 
+    def test_a_failed_search_is_not_counted_as_not_found(self, store):
+        """#914: a search the site refused says nothing about the issue."""
+        run = dr.start_run(dr.KIND_GETCOMICS)
+        _item(run, 1, dr.OUTCOME_NO_RESULTS)
+        _item(run, 2, dr.OUTCOME_SEARCH_FAILED, detail="3 of 6 searches not completed")
+        run.finish()
+        got = dr.get_run(run.run_id)
+        assert got["tally"]["not_found"] == 1
+        assert got["tally"]["search_failed"] == 1
+        assert got["counts"]["outcome_search_failed"] == 1
+        assert got["tally"]["searched"] == 2
+        ids = lambda flt: [i["issue_number"] for i in dr.get_run(run.run_id, flt)["items"]]
+        assert ids("not_found") == ["1"]
+        assert ids("search_failed") == ["2"]
+        # Still missing either way.
+        assert ids("missing") == ["1", "2"]
+
     def test_unknown_filter_raises(self, run):
         with pytest.raises(ValueError):
             dr.get_run(run.run_id, "everything; DROP TABLE x")

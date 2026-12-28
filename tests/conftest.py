@@ -227,6 +227,37 @@ def _no_provider_pacing(request):
 
 
 # ---------------------------------------------------------------------------
+# Fixture: GetComics search pacing off by default (autouse)
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_getcomics_search_pacing(request):
+    """Every GetComics search waits its turn at one shared pacer, and a 429
+    holds it for the retry backoff and then starts a cooldown. None of that
+    may sleep in, or leak between, tests. ``@pytest.mark.real_pacing`` keeps
+    the real ``wait_turn``."""
+    import sys
+
+    from core import search_pacer
+    from core.download_utils import clear_provider_cooldown
+
+    def _reset():
+        clear_provider_cooldown("getcomics_search")
+        module = sys.modules.get("models.getcomics")
+        if module is not None:
+            module._search_pacer.reset()
+
+    _reset()
+    if request.node.get_closest_marker("real_pacing"):
+        yield
+    else:
+        from unittest.mock import patch
+
+        with patch.object(search_pacer.SearchPacer, "wait_turn", lambda self: None):
+            yield
+    _reset()
+
+
+# ---------------------------------------------------------------------------
 # Fixture: Provider latches don't outlive a test (autouse)
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)
