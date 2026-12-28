@@ -81,10 +81,18 @@ def test_a_saved_variant_list_applies_without_a_restart(tmp_path):
         from core.database import init_db
         init_db()
         cs.invalidate()
-        gc._clear_config_caches()
         cs.set_setting("VARIANT_TYPES", "annual,tpb")
         assert gc.get_variant_types() == ["annual", "tpb"]
         cs.set_setting("VARIANT_TYPES", "omnibus")
         assert gc.get_variant_types() == ["omnibus"]
         cs.invalidate()
-        gc._clear_config_caches()
+
+
+def test_the_scorer_keeps_no_copy_of_the_variant_lists():
+    """A 30s module cache once sat above these getters, under the same names.
+    The later definitions replaced it, so it was never read; a second cache
+    over ``core.settings``' own would only delay a save."""
+    import models.getcomics as gc
+
+    for name in ("_load_config_caches", "_clear_config_caches", "_cached_var_types"):
+        assert not hasattr(gc, name)
