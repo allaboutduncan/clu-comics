@@ -352,6 +352,25 @@ class TestConvertToCbz:
         mock_convert.assert_called_once()
         mock_cache.assert_called_once()
 
+    @patch("core.database.add_file_index_entry")
+    @patch("core.database.delete_file_index_entry")
+    @patch("core.database.invalidate_browse_cache")
+    @patch("cbz_ops.single_file.convert_single_rar_file", return_value=True)
+    def test_converts_cb7(self, mock_convert, mock_cache, mock_delete, mock_add, tmp_path):
+        """A .cb7 goes through the same ladder as a .cbr (unrar, 7z, unar):
+        the tools read content. It was "not a recognized file" (#915)."""
+        from cbz_ops.single_file import convert_to_cbz
+
+        cb7 = tmp_path / "comic.CB7"
+        cb7.write_bytes(b"fake 7z")
+        cbz = tmp_path / "comic.cbz"
+        cbz.write_bytes(b"fake cbz")
+
+        assert convert_to_cbz(str(cb7)) is True
+
+        assert mock_convert.call_args.args[:2] == (str(cb7), str(cbz))
+        assert not cb7.exists(), "the source goes once the CBZ is written"
+
     @patch("core.database.invalidate_browse_cache")
     @patch("cbz_ops.single_file.convert_single_rar_file", return_value=True)
     def test_converting_cbr_carries_the_reading_position_to_the_cbz(

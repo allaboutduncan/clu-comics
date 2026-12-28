@@ -417,6 +417,20 @@ yet.
   (below) first gives up its caller's claim on the `.cbz` name, because the
   conversion writes its result back to that name.
 
+#### A `.cb7` takes the `.cbr` step (#915)
+
+An honest `.cb7` was moved to TARGET as it was, with nothing in the log, while
+the same archive named `.cbz` was converted by the relabel below.
+`monitor.CONVERTIBLE_COMIC_EXTS` (`.cbr`, `.cb7`) is what `_process_file`
+sends to `_cbr_to_comic`, and `convert_to_cbz` accepts `.cb7` by name; the
+ladder (unrar, 7z, unar) reads content. Every `.cbr` rule above holds: a
+failed conversion moves the `.cb7` under its own name, and a `.cbz` of the
+same name is never overwritten. With AUTOCONVERT off a `.cb7` is moved with
+one WARNING (a `.cbr` is not: CLU reads those everywhere). Not covered:
+`api._finish_download_in_watch` with Folder Monitoring off still converts only
+`.cbr`/`.rar` (`_CONVERTIBLE_EXTS`), and the File Manager's folder-level
+convert (`cbz_ops/convert.py`) does not list `.cb7`.
+
 #### A RAR or 7z named `.cbz` is recognised by its bytes
 
 Every conversion decision used to be made on the extension, so a RAR or 7-Zip

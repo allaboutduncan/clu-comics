@@ -1086,6 +1086,74 @@ def test_7z_named_cbz_keeps_its_name_when_autoconvert_is_off(handler):
     assert os.path.exists(_moved_path(target, "X-Force 005 (2004).cbz"))
 
 
+def test_cb7_is_converted_in_watch_before_the_move(converting_handler):
+    """An honest .cb7 was moved to TARGET as it was, with nothing logged about
+    the format (#915). Only the mislabelled spelling (a 7z named .cbz) was
+    handled, so the correctly named file was the one that fell through."""
+    h, watch, target, calls = converting_handler
+    name = "Seven Zip Test 001 (2020).cb7"
+    _write(os.path.join(watch, name), SEVENZ_BYTES)
+
+    h.reconcile_directory()
+
+    assert calls == [os.path.join(watch, name)], \
+        "must convert exactly once, inside WATCH, under its own name"
+    with open(_moved_path(target, "Seven Zip Test 001 (2020).cbz"), "rb") as f:
+        assert f.read() == b"converted"
+    assert not os.path.exists(_moved_path(target, name))
+    assert os.listdir(watch) == [], "WATCH should drain"
+
+
+def test_cb7_extension_case_does_not_matter(converting_handler):
+    h, watch, target, calls = converting_handler
+    _write(os.path.join(watch, "Seven Zip Test 002 (2020).CB7"), SEVENZ_BYTES)
+
+    h.reconcile_directory()
+
+    assert len(calls) == 1
+    assert os.path.exists(_moved_path(target, "Seven Zip Test 002 (2020).cbz"))
+
+
+def test_cb7_that_will_not_convert_is_moved_as_it_is(converting_handler, monkeypatch, caplog):
+    """Same rule as a .cbr: still a comic, and a file held in WATCH keeps
+    api.py's wait from ending. It keeps its own extension and the failure is
+    in the log."""
+    import logging
+    import monitor
+
+    h, watch, target, calls = converting_handler
+    monkeypatch.setattr(monitor, "convert_to_cbz", lambda path: False)
+    name = "Seven Zip Test 003 (2020).cb7"
+    _write(os.path.join(watch, name), SEVENZ_BYTES)
+
+    with caplog.at_level(logging.ERROR, logger=monitor.monitor_logger.name):
+        h.reconcile_directory()
+
+    assert os.path.exists(_moved_path(target, name))
+    assert any("Conversion failed" in r.getMessage() and ".cb7" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_cb7_with_autoconvert_off_is_moved_with_a_warning(handler, caplog):
+    """The other half of #915: passed through unconverted is allowed, silently
+    is not. Readers such as Komga do not open .cb7."""
+    import logging
+    import monitor
+
+    h, watch, target = handler
+    name = "Seven Zip Test 004 (2020).cb7"
+    _write(os.path.join(watch, name), SEVENZ_BYTES)
+
+    with caplog.at_level(logging.WARNING, logger=monitor.monitor_logger.name):
+        h.reconcile_directory()
+
+    assert os.path.exists(_moved_path(target, name))
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING and ".cb7" in r.getMessage()]
+    assert len(warnings) == 1, warnings
+    assert "auto-conversion is disabled" in warnings[0]
+
+
 def test_archive_format_is_read_from_the_bytes_not_the_name(tmp_path):
     from helpers import sniff_archive_format, mislabelled_cbz_format
 

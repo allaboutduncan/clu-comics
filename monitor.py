@@ -53,6 +53,11 @@ if not monitor_logger.handlers:
     monitor_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
     monitor_logger.addHandler(monitor_handler)
 
+# Comics that are not zips and are converted to .cbz in WATCH when AUTOCONVERT
+# is on. Both go through convert_to_cbz's extraction ladder (unrar, 7z, unar).
+CONVERTIBLE_COMIC_EXTS = (".cbr", ".cb7")
+
+
 def strip_comic_extension(name):
     """Drop a trailing comic extension from a *directory* name.
 
@@ -986,14 +991,16 @@ class DownloadCompleteHandler(FileSystemEventHandler):
         return relabelled
 
     def _cbr_to_comic(self, filepath):
-        """Convert a ``.cbr`` in WATCH to a sibling ``.cbz``. Returns the new
-        path, or None when it was not converted and the ``.cbr`` is still there.
+        """Convert a ``.cbr`` or ``.cb7`` in WATCH to a sibling ``.cbz``.
+        Returns the new path, or None when it was not converted and the source
+        is still there.
 
         Unlike a PDF, a ``.cbr`` that will not convert is still a comic, so
         None is not a failure to the caller: the file is moved to TARGET under
-        its own name, as it always was.
+        its own name, as it always was. The same goes for a ``.cb7``.
         """
         cbz_path = os.path.splitext(filepath)[0] + ".cbz"
+        ext = os.path.splitext(filepath)[1].lower()
         if os.path.exists(cbz_path):
             # Its own comic on its way to TARGET, or the leftover of an
             # earlier failed conversion. Never overwritten.
@@ -1006,7 +1013,9 @@ class DownloadCompleteHandler(FileSystemEventHandler):
         except OSError:
             return None
 
-        monitor_logger.info(f"Converting CBR to CBZ before the move: {filepath}")
+        monitor_logger.info(
+            f"Converting {ext[1:].upper()} to CBZ before the move: {filepath}"
+        )
         try:
             converted = convert_to_cbz(filepath)
             error = None
@@ -1031,7 +1040,7 @@ class DownloadCompleteHandler(FileSystemEventHandler):
         )
         monitor_logger.error(
             f"Conversion failed for '{filepath}'"
-            f"{f': {error}' if error else ''}; moving the .cbr as it is."
+            f"{f': {error}' if error else ''}; moving the {ext} as it is."
             f"{leftover}"
         )
         return None
@@ -1154,11 +1163,25 @@ class DownloadCompleteHandler(FileSystemEventHandler):
             # mid-conversion and the .cbz was written into TARGET afterwards,
             # where nothing ever claimed it. While the conversion runs the
             # .cbr is still in WATCH, so that sweep waits for it.
-            if extension == ".cbr" and self.autoconvert:
-                comic = self._cbr_to_comic(filepath)
-                if comic:
-                    return self._process_new_watch_path(comic)
-                # Not converted: the .cbr goes on as it is, below.
+            #
+            # A .cb7 takes the same step (#915): the conversion ladder ends in
+            # 7z and unar, which read it. It used to be moved to TARGET as it
+            # was, with nothing in the log, while the same archive named .cbz
+            # was converted by the relabel above.
+            if extension in CONVERTIBLE_COMIC_EXTS:
+                if self.autoconvert:
+                    comic = self._cbr_to_comic(filepath)
+                    if comic:
+                        return self._process_new_watch_path(comic)
+                    # Not converted: the file goes on as it is, below.
+                elif extension == ".cb7":
+                    # A .cbr is read everywhere in CLU; a .cb7 is read by
+                    # nothing here and by few readers, so say it went through.
+                    monitor_logger.warning(
+                        f"'{filepath}' is a 7-Zip comic (.cb7) and "
+                        f"auto-conversion is disabled; moving it unconverted. "
+                        f"Most readers do not open .cb7."
+                    )
 
             if self.auto_rename_monitor:
                 renamed_filepath = self._rename_file(filepath)
