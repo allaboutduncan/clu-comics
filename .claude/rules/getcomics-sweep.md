@@ -89,6 +89,25 @@ the run; the rest is picked up next time.
 > cannot be read or parsed lets the issue through — pinning an issue off the
 > list forever is far worse than one extra search.
 
+#### The release gate is store date, else cover date (#910)
+
+`core.download_utils.issue_release_date(issue)` is the one rule, used by the
+sweep and by the simulation. The gate used to be `store_date` alone, and an
+issue without one was counted as `skipped_unreleased` every night: on one
+library that was 2,422 issues, almost all old books ComicVine and Metron have
+no store date for, shown as missing on the Pull List and never searched.
+
+- **An issue with neither date is not searched**, and is counted as
+  `skipped_no_date`, never as unreleased. An undated row is an unscheduled
+  solicitation as often as an old book. (`get_wanted_issues` and the Pull List
+  still show it as missing.)
+- **Only the date part is compared.** A stored "2026-12-27 00:00:00" sorts
+  after today's "2026-12-27".
+- `issue_year` comes from the same date, so a store-date-less issue is
+  searched with its cover year, not the volume's start year.
+
+Tests: `tests/unit/test_sweep_release_date.py`.
+
 ### Split GetComics Posts
 
 A GetComics post can hold several downloads (a `<li>` per range, sometimes next

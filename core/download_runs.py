@@ -72,6 +72,9 @@ QUEUED_OUTCOMES = (OUTCOME_QUEUED, OUTCOME_DUPLICATE)
 COUNT_OWNED = "skipped_owned"
 COUNT_MANUAL = "skipped_manual_status"
 COUNT_UNRELEASED = "skipped_unreleased"
+# Neither a store date nor a cover date: not searched, and not "unreleased"
+# either. Its own counter so the two are never confused again (#910).
+COUNT_NO_DATE = "skipped_no_date"
 COUNT_COOLDOWN = "skipped_cooldown"
 COUNT_UNMONITORED = "skipped_unmonitored_series"
 COUNT_NO_FOLDER = "skipped_missing_folder"
