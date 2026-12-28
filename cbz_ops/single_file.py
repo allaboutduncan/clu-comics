@@ -486,7 +486,7 @@ def handle_cbz_file(file_path):
 
 def convert_to_cbz(file_path):
     """
-    Convert a single RAR or CBR file to a ZIP file.
+    Convert a single RAR, CBR or CB7 file to a ZIP file.
 
     :param file_path: Path to the RAR or CBR file.
     :return: bool: True when the file was converted (or rebuilt, for a ``.cbz``)
@@ -508,9 +508,10 @@ def convert_to_cbz(file_path):
         app_logger.error(f"File does not exist: {file_path}")
         return False
 
-    # Check if it's a .rar or .cbr file
-    if file_path.lower().endswith(('.rar', '.cbr')):
-        app_logger.info("Converting RAR/CBR to CBZ format")
+    # A .cb7 (7-Zip) goes the same way as a RAR: the extraction ladder is
+    # unrar, then 7z, then unar, and the tools read content, not names (#915).
+    if file_path.lower().endswith(('.rar', '.cbr', '.cb7')):
+        app_logger.info("Converting RAR/CBR/CB7 to CBZ format")
 
         base_name = os.path.splitext(file_path)[0]  # Removes the extension
         parent_dir = os.path.dirname(file_path)
@@ -591,7 +592,7 @@ def convert_to_cbz(file_path):
         return handle_cbz_file(file_path)
 
     else:
-        app_logger.info("File is not a recognized .rar, .cbr, or .cbz file.")
+        app_logger.info("File is not a recognized .rar, .cbr, .cb7, or .cbz file.")
         return False
 
 
