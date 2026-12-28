@@ -1455,7 +1455,6 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
         # bytes are the only thing worth suppressing. Maps url -> the issue that
         # claimed it, so the warning names something actionable.
         queued_download_urls: dict[str, str] = {}
-        range_parts_cache = {}
 
         # Every wanted issue this run will search for, from both sources:
         # mapped series first, then opted-in reading lists. One flat list so
@@ -1919,8 +1918,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     # downloads, only the part holding this issue is taken
                     # (#542) -- the rest can be dozens of other issues.
                     parts = select_parts_for_issue(
-                        get_result_parts(best_result, cache=range_parts_cache if not best_accept else None),
-                        issue_num, series_name
+                        get_result_parts(best_result), issue_num, series_name
                     )
                     # A pack holds more than this issue: a range post, or a
                     # range part of a split post. Only taken when the user

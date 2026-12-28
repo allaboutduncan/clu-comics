@@ -283,31 +283,30 @@ def test_distinct_sitemap_listing_entries_keep_their_own_links():
         (f"{url}#{gc._slugify_entry_title(title)}", file) for title, file in entries]
 
 
-def test_cached_range_parts_are_selected_afresh_and_failures_are_not_cached():
+def test_range_parts_are_selected_afresh_and_preserve_entry_identity():
     page = {"link": "https://example.invalid/list#one", "download_url": "stored/one"}
     parts = [{"label": f"Supergirl #{n}", "links": {"pixeldrain": f"file/{n}"}} for n in (2, 3)]
-    cache = {}
-    # The real resolver's no-link sentinel is a nonempty list.
     empty = [{"label": None, "links": dict.fromkeys(gc.PROVIDER_LABELS)}]
-    with patch.object(gc, "get_download_parts", side_effect=[empty, parts, [], []]) as resolve:
-        assert gc.get_result_parts(page, cache=cache) == empty
-        assert not cache
+    with patch.object(gc, "get_download_parts", side_effect=[empty, parts, parts, [], []]) as resolve:
+        assert gc.get_result_parts(page) == empty
         for n in (2, 3):
-            (part,) = gc.select_parts_for_issue(gc.get_result_parts(page, cache=cache), n, "Supergirl")
+            (part,) = gc.select_parts_for_issue(gc.get_result_parts(page), n, "Supergirl")
             assert part["links"]["pixeldrain"] == f"file/{n}"
-        assert resolve.call_count == 2
-        assert not gc.get_result_parts(dict(page, link=page["link"] + "-two"), cache=cache)
-        assert not gc.get_result_parts(dict(page, download_url="stored/different"), cache=cache)
-        assert resolve.call_count == 4
-
+        assert resolve.call_count == 3
+        assert not gc.get_result_parts(dict(page, link=page["link"] + "-two"))
+        assert not gc.get_result_parts(dict(page, download_url="stored/different"))
+        assert resolve.call_count == 5
+        assert resolve.call_args_list[-2].args == (page["link"] + "-two",)
+        assert resolve.call_args_list[-2].kwargs == {"stored_download_url": "stored/one"}
+        assert resolve.call_args_list[-1].args == (page["link"],)
+        assert resolve.call_args_list[-1].kwargs == {"stored_download_url": "stored/different"}
 
 
 @pytest.mark.parametrize("fragment", [False, True], ids=["thin-response", "missing-listing"])
-def test_range_parts_cache_retries_real_resolver_after_no_links(fragment):
+def test_range_parts_retry_real_resolver_after_no_links(fragment):
     post = "https://example.invalid/post"
     url = post + "#" + gc._slugify_entry_title(PACK_TITLE) if fragment else post
     result = {"link": url}
-    cache = {}
 
     thin = MagicMock(status_code=200, text="<html></html>", headers={})
     if fragment:
@@ -328,12 +327,10 @@ def test_range_parts_cache_retries_real_resolver_after_no_links(fragment):
     replies = [thin] * (expected_calls - 1) + [recovered]
     with patch.object(gc, "scraper") as scraper:
         scraper.get.side_effect = replies
-        empty = gc.get_result_parts(result, cache=cache)
+        empty = gc.get_result_parts(result)
         assert empty == [{"label": None, "links": dict.fromkeys(gc.PROVIDER_LABELS)}]
-        assert not cache
-        good = gc.get_result_parts(result, cache=cache)
+        good = gc.get_result_parts(result)
         assert good[0]["links"]["pixeldrain"] == "https://example.invalid/right"
-        assert gc.get_result_parts(result, cache=cache) == good
         assert scraper.get.call_count == expected_calls
 
 
@@ -354,25 +351,48 @@ def test_range_parts_cache_retries_real_resolver_after_no_links(fragment):
 ], ids=["none", "empty", "missing-links", "null-links", "empty-links", "unsupported",
         "empty-url", "whitespace-url", "non-string-url", "malformed-links",
         "missing-part", "partially-resolved"])
-def test_range_parts_cache_does_not_retain_unusable_resolutions(incomplete):
-    # Do not change the resolver's returned value or cache malformed results.
+def test_range_parts_preserve_each_resolvers_response(incomplete):
+    # A result never retains the previous response, whatever its shape.
     result = {"link": "https://example.invalid/pack"}
     valid = [{"label": None, "links": {"download_now": "https://example.invalid/file"}}]
-    cache = {}
-    with patch.object(gc, "get_download_parts", side_effect=[incomplete, valid]) as resolve:
-        assert gc.get_result_parts(result, cache=cache) == incomplete
-        assert not cache
-        assert gc.get_result_parts(result, cache=cache) == valid
-        assert gc.get_result_parts(result, cache=cache) == valid
-        assert resolve.call_count == 2
+    with patch.object(gc, "get_download_parts", side_effect=[incomplete, valid, valid]) as resolve:
+        assert gc.get_result_parts(result) == incomplete
+        assert gc.get_result_parts(result) == valid
+        assert gc.get_result_parts(result) == valid
+        assert resolve.call_count == 3
 
 
 @pytest.mark.parametrize("provider", list(gc.PROVIDER_LABELS))
-def test_range_parts_cache_accepts_each_supported_provider(provider):
+def test_range_parts_resolve_each_supported_provider(provider):
     result = {"link": "https://example.invalid/pack"}
     valid = [{"label": None, "links": {provider: "https://example.invalid/file"}}]
-    cache = {}
     with patch.object(gc, "get_download_parts", return_value=valid) as resolve:
-        assert gc.get_result_parts(result, cache=cache) == valid
-        assert gc.get_result_parts(result, cache=cache) == valid
-        resolve.assert_called_once()
+        assert gc.get_result_parts(result) == valid
+        assert gc.get_result_parts(result) == valid
+        assert resolve.call_count == 2
+
+def test_range_parts_retry_when_an_unsupported_split_part_becomes_available():
+    wanted = {"link": "https://example.invalid/post"}
+
+    def split_page(middle_available):
+        mid_provider = "PIXELDRAIN" if middle_available else "MEDIAFIRE"
+        labels = [(7, "PIXELDRAIN"), (8, mid_provider), (9, "PIXELDRAIN")]
+        content = "".join(
+            f'<li>Supergirl #{n} (20 MB) : <strong>'
+            f'<a title="{provider}" href="https://example.invalid/{n}">{provider}</a>'
+            f'</strong></li>'
+            for n, provider in labels
+        )
+        return MagicMock(status_code=200, headers={},
+                         text=f"<html><article><ul>{content}</ul></article></html>")
+
+    with patch.object(gc, "scraper") as scraper:
+        scraper.get.side_effect = [split_page(False), split_page(True), split_page(True)]
+        for n in (7, 8, 9):
+            # The real extractor drops the unavailable #8 from the first
+            # response. A fresh resolution can still select it for #8 later.
+            parts = gc.get_result_parts(wanted)
+            assert len(parts) == (2 if n == 7 else 3)
+            (part,) = gc.select_parts_for_issue(parts, str(n), "Supergirl")
+            assert part["links"]["pixeldrain"] == f"https://example.invalid/{n}"
+        assert scraper.get.call_count == 3

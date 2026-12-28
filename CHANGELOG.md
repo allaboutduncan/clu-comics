@@ -13,8 +13,8 @@
   this sweep only. If the file never arrives or an issue is missing from it,
   those issues can be searched again the next night. Reading-list entries
   without a volume start year are checked individually to avoid skipping
-  another volume. When they resolve to the same pack, its parts are reused
-  and only actual submissions count toward the sweep's download limit.
+  another volume. If they resolve to the same file, only the actual
+  submission counts toward the sweep's download limit.
 
 - GetComics Auto-Download no longer skips an issue that has a cover date but
   no store date (#910). It was counted as "not released yet" every night, so

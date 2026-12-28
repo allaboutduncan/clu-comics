@@ -181,8 +181,9 @@ Knights 010": 20 copies, 1.19 GB, in 106 seconds.
   file can still stamp its issue. A pack title or label is not a receipt for
   every issue in the file: only the entry that actually queued the pack is
   stamped, and the range hint expires with the sweep. Reading-list entries
-  without a trusted volume year still get their own search; only previously
-  resolved parts are reused, never the previous issue's selected part.
+  without a trusted volume year still get their own search and parts
+  resolution: a previous response may have omitted a currently usable part.
+  A repeated resolved URL costs no queue slot.
 
 #### The sitemap index: one row per page, one visit per page
 

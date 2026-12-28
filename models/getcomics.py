@@ -1683,7 +1683,7 @@ def get_download_links(page_url: str, max_attempts: int = 3) -> dict:
     return get_download_parts(page_url, max_attempts)[0]["links"]
 
 
-def get_result_parts(result: dict, *, cache=None) -> list[dict]:
+def get_result_parts(result: dict) -> list[dict]:
     """The download parts behind a GetComics search result.
 
     Reuses what :func:`scrape_and_score_candidate` already scraped -- the
@@ -1701,25 +1701,10 @@ def get_result_parts(result: dict, *, cache=None) -> list[dict]:
     # stored link along so a page that has changed since it was indexed can
     # still fall back to this entry's own link rather than the wrong comic --
     # see get_download_parts.
-    # A year-less reading-list entry must be searched in its own right.
-    # It can still reuse the *parts* of the same post in this sweep; select
-    # the part afresh for each issue, and never cache a failed resolution.
-    key = (result["link"], result.get("download_url"))
-    if cache is not None and key in cache:
-        return cache[key]
-    parts = get_download_parts(key[0], stored_download_url=key[1])
-    # get_download_parts returns a nonempty, all-None links sentinel when
-    # resolution fails. Cache only if every part offers a supported link;
-    # otherwise the next issue must be able to retry a recovered post.
-    if cache is not None and isinstance(parts, list) and parts and all(
-        isinstance(part, dict) and isinstance(part.get("links"), dict)
-        and any(isinstance(url, str) and url.strip()
-                for provider, url in part["links"].items()
-                if provider in PROVIDER_LABELS)
-        for part in parts
-    ):
-        cache[key] = parts
-    return parts
+    # Resolve each search result independently: a page may be only partially
+    # visible on one request, even when all the parts it returned have links.
+    return get_download_parts(result["link"],
+                              stored_download_url=result.get("download_url"))
 
 
 
