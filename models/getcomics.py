@@ -4102,6 +4102,7 @@ def scrape_and_score_candidate(
     publisher_name: str | None = None,
     accept_variants: list | None = None,
     collected_series: bool | None = None,
+    fallbacks: list | None = None,
 ) -> tuple[dict, int] | None:
     """
     Scrape a GetComics candidate URL and score it against search criteria.
@@ -4122,6 +4123,9 @@ def scrape_and_score_candidate(
         volume_year: Volume start year
         publisher_name: Publisher name for brand matching
         accept_variants: List of accepted variant keywords
+        fallbacks: Optional list. When no entry is an ACCEPT, the best range
+            pack holding the issue (a FALLBACK) is appended to it as
+            ``(result_dict, score)``; the return value is still None (#558).
 
     Returns:
         (result_dict, score) if download links found and score is positive, else None.
@@ -4144,6 +4148,7 @@ def scrape_and_score_candidate(
 
         best_score = -999
         best_result = None
+        best_fallback = None
 
         # Listing page: extract each div.post-content entry and score individually
         post_entries = soup.select("div.post-content")
@@ -4159,7 +4164,7 @@ def scrape_and_score_candidate(
                 if not any(entry_links.values()):
                     continue
 
-                score, _, _ = score_getcomics_result(
+                score, is_range, series_match = score_getcomics_result(
                     heading, series_name, issue_number, year,
                     accept_variants=accept_variants,
                     series_volume=series_volume,
@@ -4167,15 +4172,18 @@ def scrape_and_score_candidate(
                     publisher_name=publisher_name,
                     collected_series=collected_series,
                 )
+                entry_result = {
+                    "title": heading,
+                    "url": url,
+                    "link": url,
+                    "links": entry_links,
+                }
+                if accept_result(score, is_range, series_match) == "FALLBACK":
+                    best_fallback = better_fallback(best_fallback, entry_result, score)
 
                 if score > best_score:
                     best_score = score
-                    best_result = {
-                        "title": heading,
-                        "url": url,
-                        "link": url,
-                        "links": entry_links,
-                    }
+                    best_result = entry_result
 
         # Also check page-level title + links (for individual comic pages)
         title_tag = soup.find("title")
@@ -4184,7 +4192,7 @@ def scrape_and_score_candidate(
             if page_title:
                 page_links = _extract_links(soup)
                 if any(page_links.values()):
-                    score, _, _ = score_getcomics_result(
+                    score, is_range, series_match = score_getcomics_result(
                         page_title, series_name, issue_number, year,
                         accept_variants=accept_variants,
                         series_volume=series_volume,
@@ -4192,19 +4200,24 @@ def scrape_and_score_candidate(
                         publisher_name=publisher_name,
                         collected_series=collected_series,
                     )
+                    page_result = {
+                        "title": page_title,
+                        "url": url,
+                        "link": url,
+                        "links": page_links,
+                        # page_links holds only the first part of a split
+                        # post; get_result_parts() prefers these.
+                        "parts": _extract_download_parts(soup),
+                    }
+                    if accept_result(score, is_range, series_match) == "FALLBACK":
+                        best_fallback = better_fallback(best_fallback, page_result, score)
                     if score > best_score:
                         best_score = score
-                        best_result = {
-                            "title": page_title,
-                            "url": url,
-                            "link": url,
-                            "links": page_links,
-                            # page_links holds only the first part of a split
-                            # post; get_result_parts() prefers these.
-                            "parts": _extract_download_parts(soup),
-                        }
+                        best_result = page_result
 
         if best_result is None or best_score < ACCEPT_THRESHOLD:
+            if best_fallback is not None and fallbacks is not None:
+                fallbacks.append(best_fallback)
             return None
 
         return (best_result, best_score)
@@ -6057,6 +6070,7 @@ def _best_accepted_row(
     search_variants=None,
     series_aliases=None,
     collected_series=None,
+    fallbacks=None,
 ) -> tuple[dict | None, int]:
     """Score scrape-index rows with the shared scorer; return the best ACCEPT.
 
@@ -6065,9 +6079,13 @@ def _best_accepted_row(
     nothing about whose issues those are. The title is the evidence, and
     ``score_getcomics_result`` is the one place that reads it -- the same call
     the sweep and the simulation make on whatever this returns.
+
+    With no ACCEPT, the best range pack holding the issue (a FALLBACK) is
+    appended to ``fallbacks``, when given, as ``(result_dict, score)`` (#558).
     """
     best = None
     best_score = 0
+    best_fallback = None
     for row in rows:
         title = row.get('title') or ''
         if not title:
@@ -6080,18 +6098,28 @@ def _best_accepted_row(
             series_aliases=series_aliases,
             collected_series=collected_series,
         )
-        if accept_result(score, range_contains, series_match) != "ACCEPT":
+        decision = accept_result(score, range_contains, series_match)
+        if decision == "FALLBACK":
+            best_fallback = better_fallback(best_fallback, row, score)
+        if decision != "ACCEPT":
             continue
         if best is None or score > best_score:
             best, best_score = row, score
     if best is None:
+        if best_fallback is not None and fallbacks is not None:
+            fallbacks.append((_index_row_result(best_fallback[0]), best_fallback[1]))
         return None, 0
+    return _index_row_result(best), best_score
+
+
+def _index_row_result(row: dict) -> dict:
+    """A scrape-index row in the shape of a search result."""
     return {
-        'title': best['title'],
-        'link': best['url'],
+        'title': row['title'],
+        'link': row['url'],
         'image': '',
-        'download_url': best.get('download_url') or None,
-    }, best_score
+        'download_url': row.get('download_url') or None,
+    }
 
 
 def try_scrape_index(
@@ -6103,6 +6131,7 @@ def try_scrape_index(
     search_variants=None,
     series_aliases=None,
     collected_series=None,
+    fallbacks=None,
 ) -> tuple[dict | None, int]:
     """
     Search the scrape index for a matching comic and return the best ACCEPT result.
@@ -6127,6 +6156,7 @@ def try_scrape_index(
         series_year: Volume year for soft year matching (optional)
         search_variants: List of variant keywords to accept (optional)
         series_aliases: GetComics search aliases for the series (optional)
+        fallbacks: Optional list; see :func:`_best_accepted_row` (#558)
 
     Returns:
         (result_dict, score) if ACCEPT found, else (None, 0)
@@ -6151,6 +6181,7 @@ def try_scrape_index(
         rows, search_name, issue_num, issue_year, series_volume, series_year,
         search_variants, series_aliases,
         collected_series=collected_series,
+        fallbacks=fallbacks,
     )
 
 
@@ -6172,6 +6203,14 @@ def search_getcomics_for_issue(
     1. Try sitemap index to pre-filter: skip if series not in GetComics at all
     2. Try direct URL candidates from sitemap index (bypasses search for indexed series)
     3. Fall back to search queries if sitemap doesn't yield ACCEPT
+
+    A range pack is never an ACCEPT, and the live search finds one only for a
+    number its title carries (the first or last issue). So the best range pack
+    the sitemap or scrape index has for the issue is held back and added to the
+    live results: the caller's scoring takes it as a FALLBACK, and only when
+    the live search found no single issue (#558). It is not added when a live
+    query failed, so a search that could not be completed stays a failed
+    search (#914).
 
     Args:
         series_name: Name of the series (e.g., "Captain America")
@@ -6212,6 +6251,9 @@ def search_getcomics_for_issue(
         ctx_parts.append(str(issue_year))
     search_context = "[" + ", ".join(ctx_parts) + "]"
 
+    # (result, score) FALLBACKs from the sitemap and scrape index (#558)
+    held_fallbacks = []
+
     # Rate-limit semaphore: allows up to 2 concurrent requests, each waits 1s between calls
     rate_limiter = threading.Semaphore(2)
     def _rate_limited_scrape(url, *args, **kwargs):
@@ -6229,6 +6271,7 @@ def search_getcomics_for_issue(
         scrape_result, scrape_score = try_scrape_index(
             series_name, issue_num, issue_year, series_volume, series_year, search_variants,
             series_aliases=series_aliases, collected_series=collected_series,
+            fallbacks=held_fallbacks,
         )
         if scrape_result:
             app_logger.info(f"✅ Scrape index ACCEPT (score={scrape_score}): "
@@ -6243,8 +6286,11 @@ def search_getcomics_for_issue(
         # Try sitemap candidates CONCURRENTLY — up to 10 workers scraping in parallel
         candidates_accepted = []
         accept_lock = threading.Lock()
+        # Per candidate, so a tie between two range packs does not depend on
+        # which page answered first.
+        candidate_fallbacks = [[] for _ in series_urls[:20]]
 
-        def _try_candidate(entry):
+        def _try_candidate(entry, entry_fallbacks):
             # DEBUG: up to 20 of these per issue, and a sweep searches hundreds
             # of issues. They were 851 lines of one reported 5,000-line log --
             # which is how the log ended up covering only eight minutes. The
@@ -6255,6 +6301,7 @@ def search_getcomics_for_issue(
                 series_volume=series_volume, volume_year=series_year,
                 publisher_name=None, accept_variants=search_variants,
                 collected_series=collected_series,
+                fallbacks=entry_fallbacks,
             )
             if result_tuple:
                 result, score = result_tuple
@@ -6264,17 +6311,21 @@ def search_getcomics_for_issue(
                     candidates_accepted.append((result, score))
 
         with ThreadPoolExecutor(max_workers=10) as executor:
-            futures = [executor.submit(_try_candidate, entry) for entry in series_urls[:20]]
+            futures = [executor.submit(_try_candidate, entry, entry_fallbacks)
+                       for entry, entry_fallbacks in zip(series_urls[:20], candidate_fallbacks)]
             for future in as_completed(futures):
                 try:
                     future.result()
                 except Exception:
                     pass
+        for entry_fallbacks in candidate_fallbacks:
+            held_fallbacks.extend(entry_fallbacks)
 
         # Try scrape index for comparison
         scrape_result, scrape_score = try_scrape_index(
             series_name, issue_num, issue_year, series_volume, series_year, search_variants,
             series_aliases=series_aliases, collected_series=collected_series,
+            fallbacks=held_fallbacks,
         )
 
         # Pick the best result between sitemap and scrape index
@@ -6328,6 +6379,7 @@ def search_getcomics_for_issue(
             result, score = try_scrape_index(
                 base_name, issue_num, issue_year, series_volume, series_year, search_variants,
                 series_aliases=series_aliases, collected_series=collected_series,
+                fallbacks=held_fallbacks,
             )
             if result:
                 app_logger.info(f"✅ Scrape index ACCEPT via base name (score={score}): "
@@ -6451,6 +6503,21 @@ def search_getcomics_for_issue(
 
         index_thread = threading.Thread(target=_background_index, daemon=True)
         index_thread.start()
+
+    # Added after the background index: these pages are indexed already.
+    # Not when a query failed (e.g. a 429 stand-down): the search that could
+    # have found the single issue did not run, so the issue is left as a
+    # failed search to be tried again rather than settled with a pack (#914).
+    best_held = None
+    for held_result, held_score in held_fallbacks:
+        best_held = better_fallback(best_held, held_result, held_score)
+    if best_held and outcome["failed"]:
+        app_logger.debug(f"   Range pack from the index not used, the live search "
+                         f"did not complete: {best_held[0]['title'][:60]} {search_context}")
+    elif best_held and best_held[0]["link"] not in {r.get("link") for r in results}:
+        app_logger.info(f"   Range pack from the index kept as a fallback "
+                        f"(score={best_held[1]}): {best_held[0]['title'][:60]} {search_context}")
+        results.append(best_held[0])
 
     answer = SearchResults(results)
     answer.total_queries = outcome["total"]

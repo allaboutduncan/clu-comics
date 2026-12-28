@@ -349,8 +349,9 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
     # request thread (multi-minute hangs). Count only series we actually simulate.
     from core.download_utils import issue_number_to_int, issue_release_date
     simulated_series = 0
-    # Ranges the simulation would download, keyed by series name — used to skip
-    # subsequent issues a range pack covers, mirroring scheduled_getcomics_download.
+    # Ranges the simulation would download, keyed by series id (two series can
+    # share a name) — used to skip subsequent issues a range pack covers,
+    # mirroring scheduled_getcomics_download.
     downloaded_ranges = {}
     for series in mapped_series:
         sid = series["id"]
@@ -410,7 +411,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
             # once and skips the rest) instead of re-searching every issue.
             issue_int = issue_number_to_int(issue_num)
             if issue_int is not None and any(
-                rs <= issue_int <= re_ for rs, re_ in downloaded_ranges.get(series_name, [])
+                rs <= issue_int <= re_ for rs, re_ in downloaded_ranges.get(sid, [])
             ):
                 continue
 
@@ -568,13 +569,13 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                 # covers are skipped. Of a split post only the chosen parts' own
                 # ranges would be downloaded -- its title range is the whole post.
                 if any(p["label"] is not None for p in parts):
-                    downloaded_ranges.setdefault(series_name, []).extend(
+                    downloaded_ranges.setdefault(sid, []).extend(
                         p["issue_range"] for p in parts if p.get("issue_range"))
                 elif tier == "range fallback":
                     import re
                     rmatch = re.search(r'#(\d+)\s*[-–]\s*(\d+)', best_result.get("title", ""))
                     if rmatch:
-                        downloaded_ranges.setdefault(series_name, []).append(
+                        downloaded_ranges.setdefault(sid, []).append(
                             (int(rmatch.group(1)), int(rmatch.group(2)))
                         )
 

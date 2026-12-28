@@ -317,6 +317,98 @@ class TestWorkItems:
         assert len(self._items(existing=existing, today="2026-01-01")) == 1
 
 
+class TestRangeVolumeYear:
+    """The year the sweep keys a reading-list entry's range skip by (#558).
+
+    It must be the year the entry's VOLUME began. Two entries of one series
+    with the same volume year share a range pack's skip; with different ones
+    they never do, so a pack for one volume cannot hide the other's issue.
+    """
+
+    def _items(self, **kwargs):
+        from core.wanted_reading_lists import build_reading_list_work_items
+
+        return build_reading_list_work_items(today="2026-01-01", **kwargs)
+
+    def _by_issue(self):
+        return {i["issue_num"]: i for i in self._items()}
+
+    def _metron_entry(self, list_id, issue_number, volume, year, issue_year):
+        from core.database import add_reading_list_entry
+
+        assert add_reading_list_entry(list_id, {
+            "series": "Batman", "issue_number": issue_number,
+            "volume": volume, "year": year, "issue_year": issue_year,
+        })
+
+    def test_a_cbl_keys_by_volume_not_by_the_issue_year(self, db_connection):
+        """A relaunch year: #1 of the 2016 volume and #50 of the 2011 volume
+        both came out in 2016, so CBL's <Year> is the same for both."""
+        list_id = create_reading_list(name="Rebirth")
+        create_reading_list_entry(
+            list_id, series="Batman", issue_number="1", volume=2016, year=2016)
+        create_reading_list_entry(
+            list_id, series="Batman", issue_number="50", volume=2011, year=2016)
+        _track(list_id)
+
+        items = self._by_issue()
+        assert items["1"]["range_volume_year"] == 2016
+        assert items["50"]["range_volume_year"] == 2011
+
+    def test_a_cbl_from_github_reads_the_volume_too(self, db_connection):
+        list_id = create_reading_list(
+            name="Rebirth",
+            source="https://github.com/example/lists/blob/main/Rebirth.cbl")
+        create_reading_list_entry(
+            list_id, series="Batman", issue_number="50", volume=2011, year=2016)
+        _track(list_id)
+
+        assert self._items()[0]["range_volume_year"] == 2011
+
+    @pytest.mark.parametrize("volume", [None, "Vol 2", 3])
+    def test_a_cbl_without_a_volume_year_has_none(self, db_connection, volume):
+        """<Year> is the issue's year here, so it is no volume year at all."""
+        list_id = create_reading_list(name="Rebirth")
+        create_reading_list_entry(
+            list_id, series="Batman", issue_number="50", volume=volume, year=2016)
+        _track(list_id)
+
+        assert self._items()[0]["range_volume_year"] is None
+
+    @pytest.mark.parametrize("source", [
+        "metron://reading-list/12", "metron://arc/34", "comicvine://arc/56",
+    ])
+    def test_a_metron_or_comicvine_list_keys_by_its_year(self, db_connection, source):
+        """Those importers write the volume start year into ``year`` and the
+        issue's own year into ``issue_year``; Metron's ``volume`` is an
+        ordinal and ComicVine's is empty."""
+        list_id = create_reading_list(name="Arc", source=source)
+        self._metron_entry(list_id, "1", 3, 2016, 2016)
+        self._metron_entry(list_id, "50", None, 2011, 2018)
+        _track(list_id)
+
+        items = self._by_issue()
+        assert items["1"]["range_volume_year"] == 2016
+        assert items["50"]["range_volume_year"] == 2011
+
+    def test_a_metron_entry_without_a_year_has_none(self, db_connection):
+        list_id = create_reading_list(name="Arc", source="metron://arc/34")
+        self._metron_entry(list_id, "1", 3, None, 2016)
+        _track(list_id)
+
+        assert self._items()[0]["range_volume_year"] is None
+
+    def test_an_old_comicvine_arc_ignores_the_volume_id(self, db_connection):
+        """A ComicVine arc imported before #563 kept the ComicVine volume id in
+        ``volume``. One that reads as a year must not pass for the start year,
+        or this 1996 volume would share a pack's skip with one begun in 2016."""
+        list_id = create_reading_list(name="Arc", source="comicvine://arc/56")
+        self._metron_entry(list_id, "20", "2016", 1996, 1998)
+        _track(list_id)
+
+        assert self._items()[0]["range_volume_year"] == 1996
+
+
 class TestQueueCooldown:
     """Without this the sweep re-downloads the same issue every night."""
 

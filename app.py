@@ -1434,8 +1434,13 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 run.set_scope(mapped_series[0].get("name"))
 
         # Track downloaded ranges per series to avoid re-downloading the same range
-        # Format: {series_name: [(start_issue, end_issue), ...]}
-        downloaded_ranges: dict[str, list[tuple[int, int]]] = {}
+        # Format: {series_id: [(start_issue, end_issue), ...]}. Not by name: two
+        # volumes can share one ("Supergirl" Vol. 4 and Vol. 7). A reading-list
+        # item has no series id, so it is keyed by its name and the year its
+        # volume began; one without that year keeps no ranges, and a second
+        # entry that resolves to the same file in this run is caught by
+        # queued_download_urls below.
+        downloaded_ranges: dict[int | tuple, list[tuple[int, int]]] = {}
 
         # Safety net, not a substitute for correct link resolution: the same
         # download URL queued once per wanted issue is how 20 Star Wars issues
@@ -1619,6 +1624,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             # unbound name there would raise inside the handler itself, aborting
             # the whole run instead of skipping one issue.
             series_name = item["series_name"]
+            # See downloaded_ranges above.
+            range_key = item.get("series_id") or (
+                ("rl", series_name, item["range_volume_year"])
+                if item.get("range_volume_year") else None)
             issue_num = item["issue_num"]
             issue_year = item["issue_year"]
             series_year = item["series_year"]
@@ -1638,7 +1647,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 # in those cases issue_number_to_int returns None and we skip the
                 # numeric range check rather than aborting the whole run.
                 issue_int = issue_number_to_int(issue_num)
-                series_ranges = downloaded_ranges.get(series_name, [])
+                series_ranges = downloaded_ranges.get(range_key, []) if range_key else []
                 skip_for_range = False
                 if issue_int is not None:
                     for r_start, r_end in series_ranges:
@@ -1648,6 +1657,11 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             break
                 if skip_for_range:
                     run.count(download_runs.COUNT_RANGE)
+                    # Stamped like the issue that queued the pack: if the pack
+                    # never lands in the library, the next run must not queue
+                    # it again for this issue.
+                    if not dry_run:
+                        _mark_queued(item)
                     continue
 
                 # Search GetComics for this issue
@@ -2130,9 +2144,11 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             range_match = re.search(r'#(\d+)\s*[-–]\s*(\d+)', title)
                             if range_match:
                                 recorded = [(int(range_match.group(1)), int(range_match.group(2)))]
-                        for r_start, r_end in recorded:
-                            downloaded_ranges.setdefault(series_name, []).append((r_start, r_end))
-                            app_logger.info(f"Recorded range #{r_start}-{r_end} for {series_name} to skip subsequent issues")
+                        if range_key:
+                            for r_start, r_end in recorded:
+                                downloaded_ranges.setdefault(range_key, []).append((r_start, r_end))
+                                app_logger.info(f"Recorded range #{r_start}-{r_end} for {series_name} "
+                                                f"to skip subsequent issues")
                     else:
                         app_logger.warning(
                             f"No download link found for: {best_result['title']} {search_context}"
