@@ -403,3 +403,266 @@ class TestSeriesFolderCoverLookup:
 
         assert review.call_args.kwargs['reason'] == 'date_conflict'
         sidecars.assert_not_called()
+
+
+def _page_cbz(path, pages):
+    with zipfile.ZipFile(path, 'w') as z:
+        for n in range(pages):
+            z.writestr(f'{n:03d}.jpg', b'x')
+    return str(path)
+
+
+class TestMappedFolderIds:
+    """Which provider ids CLU's own series mapping gives a folder (#907)."""
+
+    def test_an_unmapped_folder_has_no_answer(self, db_connection, tmp_path):
+        from core.series_json_builder import mapped_folder_ids
+
+        assert mapped_folder_ids(str(tmp_path / 'Nothing')) is None
+
+    def test_a_metron_series_gives_its_own_id(self, db_connection, tmp_path):
+        from core.series_json_builder import mapped_folder_ids
+        from tests.factories.db_factories import create_series
+
+        folder = str(tmp_path / 'Batman and Robin (2011)')
+        create_series(series_id=1450, mapped_path=folder)
+
+        assert mapped_folder_ids(folder) == {
+            "metron_id": 1450, "cv_id": None, "ambiguous": False}
+        # The stored path is found with a trailing separator too.
+        assert mapped_folder_ids(folder + os.sep)["metron_id"] == 1450
+
+    def test_a_comicvine_range_series_gives_the_volume_id_and_no_metron_id(
+            self, db_connection, tmp_path):
+        from core.series_json_builder import mapped_folder_ids
+        from tests.factories.db_factories import create_series
+
+        folder = str(tmp_path / 'Batman and Robin Volume 01 (2012)')
+        create_series(series_id=2_000_050_161, mapped_path=folder)
+
+        assert mapped_folder_ids(folder) == {
+            "metron_id": None, "cv_id": 50161, "ambiguous": False}
+
+    def test_two_different_series_on_one_folder_are_ambiguous(self, db_connection, tmp_path):
+        from core.series_json_builder import mapped_folder_ids
+        from tests.factories.db_factories import create_series
+
+        folder = str(tmp_path / 'Shared')
+        create_series(series_id=10, mapped_path=folder)
+        create_series(series_id=11, mapped_path=folder)
+
+        assert mapped_folder_ids(folder) == {
+            "metron_id": None, "cv_id": None, "ambiguous": True}
+
+
+class TestMappedSeriesBeatsTheCover:
+    """A folder CLU has mapped to a series is never resolved by its covers or
+    its name (#907): a trade reuses its #1 cover, so the covers named the
+    singles series and that went into a new cvinfo."""
+
+    COVER_HIT = {"series_id": 1450, "series_name": "Batman and Robin",
+                 "series_year": 2011, "issue_number": "1", "file": "x"}
+
+    def _run(self, tmp_path, mapping, providers=('metron', 'comicvine'),
+             mapped_on=('comicvine',)):
+        from core import bulk_metadata as bm
+
+        folder = tmp_path / 'Batman and Robin Volume 01 (2012)'
+        folder.mkdir()
+        files = [_page_cbz(folder / 'Batman and Robin 001 (2011).cbz', 3)]
+
+        def provider_for(name):
+            fake = MagicMock(name=name)
+            fake.get_series.return_value = (
+                _make_search(ProviderType.COMICVINE, 'Batman and Robin', 2012, id='50161')
+                if name in mapped_on else None)
+            fake.get_issues.return_value = []
+            return fake
+
+        with patch.object(bm, '_is_oneshot_folder', return_value=False), \
+                patch.object(bm, '_instantiate_provider', side_effect=provider_for), \
+                patch('core.series_json_builder.mapped_folder_ids', return_value=mapping), \
+                patch('models.metron.get_series_id_by_comicvine_id', return_value=None), \
+                patch('models.metron.resolve_series_by_cover',
+                      return_value=self.COVER_HIT) as cover, \
+                patch.object(bm, '_resolve_series_auto', return_value=(None, None, [])) as by_name, \
+                patch.object(bm, 'ensure_folder_sidecars') as sidecars, \
+                patch.object(bm, 'add_review_item') as review, \
+                patch.object(bm, 'update_bulk_job_counts'), \
+                patch.object(bm, 'app_state'):
+            bm._process_folder(
+                job_id='job-1', op_id='op-1', folder_path=str(folder), files=files,
+                providers=list(providers), overwrite_existing=False,
+                progress={"done": 0},
+            )
+        return cover, by_name, sidecars, review
+
+    MAPPING = {"metron_id": None, "cv_id": 50161, "ambiguous": False}
+
+    def test_the_mapped_series_is_used_and_the_covers_are_not_asked(self, tmp_path):
+        cover, by_name, sidecars, _ = self._run(tmp_path, self.MAPPING)
+
+        cover.assert_not_called()
+        by_name.assert_not_called()
+        _, provider, series = sidecars.call_args.args
+        assert provider == 'comicvine'
+        assert series.id == '50161'
+
+    def test_a_mapping_no_job_provider_can_return_goes_to_review(self, tmp_path):
+        """A re-tag forced to Metron, for a volume Metron does not have."""
+        cover, by_name, sidecars, review = self._run(
+            tmp_path, self.MAPPING, providers=('metron',))
+
+        cover.assert_not_called()
+        by_name.assert_not_called()
+        sidecars.assert_not_called()
+        assert review.call_args.kwargs['reason'] == 'series_no_match'
+
+    def test_an_ambiguous_mapping_goes_to_review(self, tmp_path):
+        cover, by_name, sidecars, review = self._run(
+            tmp_path, {"metron_id": None, "cv_id": None, "ambiguous": True})
+
+        cover.assert_not_called()
+        by_name.assert_not_called()
+        sidecars.assert_not_called()
+        assert review.call_args.kwargs['reason'] == 'series_no_match'
+
+    def test_an_unmapped_folder_still_asks_the_covers(self, tmp_path):
+        cover, _, _, _ = self._run(tmp_path, None, mapped_on=('metron',))
+
+        cover.assert_called_once()
+
+
+class TestPageCountMismatch:
+    """A file with far more pages than the matched issue is a collected
+    edition, not that issue (#907: 242 pages tagged as a 36-page single)."""
+
+    @pytest.mark.parametrize("pages, expected, mismatch", [
+        (242, 36, True),
+        (164, 36, True),
+        (36, 36, False),
+        (22, 36, False),      # ad-free digital copy
+        (80, 36, False),      # giant-size: under the 50-page margin
+        (90, 40, False),      # 50 more pages but only 2.25x
+        (200, None, False),   # the provider has no count
+        (200, 0, False),
+    ])
+    def test_threshold(self, tmp_path, pages, expected, mismatch):
+        from core import bulk_metadata as bm
+
+        cbz = _page_cbz(tmp_path / 'x.cbz', pages)
+        assert bm._page_count_mismatch(cbz, {"PageCount": expected}) is mismatch
+
+    def test_an_archive_that_cannot_be_counted_is_not_a_mismatch(self, tmp_path):
+        from core import bulk_metadata as bm
+
+        bad = tmp_path / 'bad.cbz'
+        bad.write_bytes(b'not a zip')
+        assert bm._page_count_mismatch(str(bad), {"PageCount": 36}) is False
+
+    def _write(self, tmp_path, pages, **kwargs):
+        from core import bulk_metadata as bm
+
+        cbz = _page_cbz(tmp_path / 'Batman and Robin 005 (2011).cbz', pages)
+        fake = MagicMock()
+        fake.to_comicinfo.return_value = {"Series": "Batman and Robin", "Number": "5",
+                                          "PageCount": 36}
+        with patch.object(bm, '_instantiate_provider', return_value=fake), \
+                patch.object(bm, 'add_comicinfo_to_cbz') as add, \
+                patch.object(bm, 'log_bulk_audit'), \
+                patch('cbz_ops.rename.rename_comic_from_metadata',
+                      return_value=(cbz, False)), \
+                patch('core.database.update_file_index_from_comicinfo'):
+            result = bm._write_metadata(
+                job_id='j', folder_path=str(tmp_path), file_path=cbz,
+                provider_name='metron', series=None,
+                issue=_make_issue(ProviderType.METRON, 1450, 5),
+                matched_via='cover', parsed_year=2011, **kwargs)
+        return result, add
+
+    def test_an_automatic_write_is_refused_and_nothing_is_written(self, tmp_path):
+        from core import bulk_metadata as bm
+
+        result, add = self._write(tmp_path, 242, check_pages=True)
+
+        assert result is bm.PAGE_COUNT_MISMATCH
+        assert not result
+        add.assert_not_called()
+
+    def test_a_match_the_user_chose_is_written(self, tmp_path):
+        result, add = self._write(tmp_path, 242)
+
+        assert result is True
+        add.assert_called_once()
+
+
+class TestSidecarsWaitForAWrite:
+    """A series guessed from a cover is not recorded in cvinfo when the files
+    contradict it: the cvinfo would exempt the folder from being re-resolved."""
+
+    def _run(self, tmp_path, outcomes, via_cvinfo=False):
+        from core import bulk_metadata as bm
+
+        folder = tmp_path / 'Batman and Robin'
+        folder.mkdir()
+        files = [_page_cbz(folder / f'Batman and Robin {n:03d} (2011).cbz', 2)
+                 for n in range(1, len(outcomes) + 1)]
+        if via_cvinfo:
+            (folder / 'cvinfo').write_text('series_id: 1450\n', encoding='utf-8')
+
+        fake = MagicMock()
+        fake.get_series.return_value = _make_search(
+            ProviderType.METRON, 'Batman and Robin', 2011, id='1450')
+        fake.get_issues.return_value = [
+            _make_issue(ProviderType.METRON, 1450, n, issue_id=n)
+            for n in range(1, len(outcomes) + 1)]
+        hit = {"series_id": 1450, "series_name": "Batman and Robin",
+               "series_year": 2011, "issue_number": "1", "file": "x"}
+
+        with patch.object(bm, '_is_oneshot_folder', return_value=False), \
+                patch.object(bm, '_instantiate_provider', return_value=fake), \
+                patch('core.series_json_builder.mapped_folder_ids', return_value=None), \
+                patch('models.metron.parse_cvinfo_for_metron_id', return_value=1450), \
+                patch('models.metron.resolve_series_by_cover', return_value=hit), \
+                patch.object(bm, '_write_metadata', side_effect=list(outcomes)), \
+                patch.object(bm, 'ensure_folder_sidecars') as sidecars, \
+                patch.object(bm, 'add_review_item') as review, \
+                patch.object(bm, 'update_bulk_job_counts'), \
+                patch.object(bm, 'app_state'):
+            bm._process_folder(
+                job_id='job-1', op_id='op-1', folder_path=str(folder), files=files,
+                providers=['metron'], overwrite_existing=False,
+                progress={"done": 0},
+            )
+        return sidecars, review
+
+    def test_every_file_mismatched_writes_no_sidecar(self, tmp_path):
+        from core.bulk_metadata import PAGE_COUNT_MISMATCH
+
+        sidecars, review = self._run(tmp_path, [PAGE_COUNT_MISMATCH] * 3)
+
+        sidecars.assert_not_called()
+        assert [c.kwargs['reason'] for c in review.call_args_list] == \
+            ['page_count_mismatch'] * 3
+        assert review.call_args.kwargs['candidates'][0]['series_id'] == '1450'
+
+    def test_a_written_file_records_the_series_once(self, tmp_path):
+        from core.bulk_metadata import PAGE_COUNT_MISMATCH
+
+        sidecars, review = self._run(tmp_path, [PAGE_COUNT_MISMATCH, True, True])
+
+        sidecars.assert_called_once()
+        assert review.call_count == 1
+
+    def test_a_failed_write_alone_still_records_the_series(self, tmp_path):
+        """Only a contradiction holds the cvinfo back, not an error."""
+        sidecars, _ = self._run(tmp_path, [False])
+
+        sidecars.assert_called_once()
+
+    def test_a_series_from_cvinfo_is_recorded_whatever_the_files_say(self, tmp_path):
+        from core.bulk_metadata import PAGE_COUNT_MISMATCH
+
+        sidecars, _ = self._run(tmp_path, [PAGE_COUNT_MISMATCH], via_cvinfo=True)
+
+        sidecars.assert_called_once()

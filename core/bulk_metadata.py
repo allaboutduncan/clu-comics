@@ -566,6 +566,58 @@ def _series_year_conflicted(folder_name: str, series: Optional[SearchResult]) ->
     return conflicted and mode == MODE_ENFORCE
 
 
+class _PageCountMismatch:
+    """Falsy marker ``_write_metadata`` returns instead of writing."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "PAGE_COUNT_MISMATCH"
+
+
+PAGE_COUNT_MISMATCH = _PageCountMismatch()
+
+# A collected edition matched to a single issue (#907: 242 pages tagged as a
+# 36-page issue). Both must hold, so an ad-free digital copy, a giant-size
+# issue and a provider count that is a little off all pass.
+PAGE_MISMATCH_RATIO = 2.5
+PAGE_MISMATCH_MIN_EXTRA = 50
+
+
+def _page_count_mismatch(file_path: str, comicinfo: Optional[Dict]) -> bool:
+    """True when the archive holds far more pages than the matched issue has.
+
+    Only "too many" is judged: a short file is a preview or a damaged copy,
+    not a different publication. A provider with no page count (ComicVine
+    usually), or an archive that cannot be counted, is never a mismatch.
+    """
+    try:
+        expected = int(float((comicinfo or {}).get("PageCount") or 0))
+    except (TypeError, ValueError):
+        return False
+    if expected <= 0:
+        return False
+    try:
+        from core import comic_pages
+        actual = comic_pages.page_count(file_path)
+    except Exception as e:
+        app_logger.debug(
+            f"Could not count pages of {os.path.basename(file_path)}: {type(e).__name__}")
+        return False
+    if not actual:
+        return False
+    mismatch = (
+        actual > expected * PAGE_MISMATCH_RATIO
+        and actual - expected >= PAGE_MISMATCH_MIN_EXTRA
+    )
+    if mismatch:
+        app_logger.info(
+            f"[bulk-meta] {os.path.basename(file_path)} has {actual} pages, the "
+            f"matched issue {expected}; sent to review")
+    return mismatch
+
+
 def _write_metadata(
     job_id: str,
     folder_path: str,
@@ -576,8 +628,15 @@ def _write_metadata(
     matched_via: str,
     parsed_year: Optional[int],
     replace: bool = False,
-) -> bool:
+    check_pages: bool = False,
+):
     """Generate ComicInfo, write to CBZ, log the audit row.
+
+    ``check_pages`` is for the automatic paths: a file with far more pages than
+    the matched issue (``_page_count_mismatch``) is not written, and
+    ``PAGE_COUNT_MISMATCH`` is returned for the caller to queue for review.
+    That value is falsy and is never returned without the flag, so a caller
+    that does not pass it (a match the user chose) still reads a plain bool.
 
     ``replace`` writes ONLY this provider's data (no carry-forward of tags the
     old XML had). A re-tag exists to make a series uniform, and a merge would
@@ -592,6 +651,8 @@ def _write_metadata(
 
     try:
         comicinfo_dict = provider.to_comicinfo(issue, series)
+        if check_pages and _page_count_mismatch(file_path, comicinfo_dict):
+            return PAGE_COUNT_MISMATCH
         xml_bytes = generate_comicinfo_xml(comicinfo_dict)
         if not xml_bytes:
             return False
@@ -737,15 +798,24 @@ def _process_folder(
                 app_state.update_operation(op_id, current=progress["done"], detail=os.path.basename(fp))
             return
     else:
-        # The covers name the series outright; the name search can only guess.
-        chosen_series = _folder_cover_series(providers, files)
-        if chosen_series is not None:
-            chosen_provider = 'metron'
-            matched_via = 'cover'
+        all_candidates: List[SearchResult] = []
+        # A series CLU has mapped to this folder is the user's own answer.
+        # Nothing below may overrule it: a trade usually reuses its #1 cover,
+        # so the covers name the singles series (#907).
+        mapped, chosen_provider, chosen_series = _mapped_series(folder_path, providers)
+        if mapped:
+            if chosen_series is not None:
+                matched_via = 'mapping'
         else:
-            chosen_provider, chosen_series, all_candidates = _resolve_series_auto(
-                providers, parsed_series, parsed_year
-            )
+            # The covers name the series outright; the name search can only guess.
+            chosen_series = _folder_cover_series(providers, files)
+            if chosen_series is not None:
+                chosen_provider = 'metron'
+                matched_via = 'cover'
+            else:
+                chosen_provider, chosen_series, all_candidates = _resolve_series_auto(
+                    providers, parsed_series, parsed_year
+                )
         if chosen_series is None:
             reason = 'series_ambiguous' if all_candidates else 'series_no_match'
             add_review_item(
@@ -790,7 +860,13 @@ def _process_folder(
 
     # Record the resolved series as folder sidecars (cvinfo + series.json) when
     # they're missing, so future runs and external tools can reuse the match.
-    ensure_folder_sidecars(folder_path, chosen_provider, chosen_series)
+    # A series guessed from a cover or a name is recorded only once a file has
+    # been written from it, or at the end if no file contradicted it: a cvinfo
+    # persists the guess and exempts the folder from being resolved again.
+    sidecars_pending = matched_via in ('cover', 'exact_name_year')
+    page_mismatches = 0
+    if not sidecars_pending:
+        ensure_folder_sidecars(folder_path, chosen_provider, chosen_series)
 
     # Cache the issue list once per folder (one network round-trip per provider call).
     provider = _instantiate_provider(chosen_provider)
@@ -865,9 +941,19 @@ def _process_folder(
                 matched_via=matched_via,
                 parsed_year=parsed_year,
                 replace=replace,
+                check_pages=True,
             )
-            if ok:
+            if ok is PAGE_COUNT_MISMATCH:
+                page_mismatches += 1
+                _queue_page_mismatch(
+                    job_id, folder_path, file_path, parsed_series, issue_text,
+                    parsed_year, chosen_provider, matches[0],
+                )
+            elif ok:
                 update_bulk_job_counts(job_id, auto_accepted=1)
+                if sidecars_pending:
+                    ensure_folder_sidecars(folder_path, chosen_provider, chosen_series)
+                    sidecars_pending = False
             else:
                 update_bulk_job_counts(job_id, errors=1)
         elif len(matches) > 1:
@@ -905,6 +991,98 @@ def _process_folder(
                 candidates=[],
             )
             update_bulk_job_counts(job_id, needs_review=1)
+
+    if sidecars_pending and not page_mismatches:
+        ensure_folder_sidecars(folder_path, chosen_provider, chosen_series)
+    elif sidecars_pending:
+        app_logger.info(
+            f"[bulk-meta] No cvinfo written for {folder_path}: {page_mismatches} "
+            f"file(s) have far more pages than the matched issues"
+        )
+
+
+def _queue_page_mismatch(job_id, folder_path, file_path, parsed_series, issue_text,
+                         parsed_year, provider_name, issue: IssueResult) -> None:
+    """Send a file whose page count contradicts its matched issue to review."""
+    add_review_item(
+        job_id=job_id,
+        folder_path=folder_path,
+        file_path=file_path,
+        parsed_series=parsed_series,
+        parsed_issue=issue_text,
+        parsed_year=parsed_year,
+        reason='page_count_mismatch',
+        candidates=[
+            {
+                "provider": provider_name,
+                "id": issue.id,
+                "issue_number": issue.issue_number,
+                "title": issue.title,
+                "cover_date": issue.cover_date,
+                "cover_url": issue.cover_url,
+                "series_id": issue.series_id,
+            }
+        ],
+    )
+    update_bulk_job_counts(job_id, needs_review=1)
+
+
+def _mapped_series(
+    folder_path: str, providers: List[str]
+) -> Tuple[bool, Optional[str], Optional[SearchResult]]:
+    """The series CLU has mapped to this folder, as ``(mapped, provider, series)``.
+
+    ``mapped`` is False when no series is mapped here and the caller resolves
+    the folder as before. When it is True the caller must not fall back to the
+    covers or the name search, even with ``series`` None (the mapping is
+    ambiguous, or none of the job's providers has that series): the folder
+    goes to review instead.
+
+    Metron is asked first when it is one of the job's providers, by its own id
+    or by the mapped ComicVine volume id, then ComicVine by that volume id.
+    """
+    try:
+        from core.series_json_builder import mapped_folder_ids
+        ids = mapped_folder_ids(folder_path)
+    except Exception as e:
+        app_logger.debug(f"Mapped series lookup failed for {folder_path}: {e}")
+        return False, None, None
+    if not ids:
+        return False, None, None
+    if ids.get("ambiguous"):
+        app_logger.info(
+            f"[bulk-meta] {folder_path} is mapped to more than one series; sent to review")
+        return True, None, None
+
+    metron_id, cv_id = ids.get("metron_id"), ids.get("cv_id")
+    for pname in providers:
+        if pname not in ('metron', 'comicvine', 'comicvine_sqlite'):
+            continue
+        provider = _instantiate_provider(pname)
+        if provider is None:
+            continue
+        try:
+            if pname == 'metron':
+                series_id = metron_id
+                if not series_id and cv_id:
+                    from models import metron as metron_mod
+                    series_id = metron_mod.get_series_id_by_comicvine_id(
+                        provider._get_api(), cv_id)
+            else:
+                series_id = cv_id
+            series = provider.get_series(str(series_id)) if series_id else None
+        except Exception as e:
+            app_logger.warning(f"Mapped series lookup on {pname} failed for {folder_path}: {e}")
+            series = None
+        if series is not None:
+            app_logger.info(
+                f"[bulk-meta] Using the series mapped to {folder_path}: "
+                f"{pname} {series.id}")
+            return True, pname, series
+    app_logger.info(
+        f"[bulk-meta] {folder_path} is mapped to a series none of the job's "
+        f"providers could return; sent to review")
+    return True, None, None
 
 
 def _folder_cover_series(providers: List[str], files: List[str]) -> Optional[SearchResult]:
@@ -1044,8 +1222,15 @@ def _process_oneshot_folder(
                 matched_via='oneshot_cover',
                 parsed_year=file_year,
                 replace=bool((options or {}).get("replace")),
+                check_pages=True,
             )
-            update_bulk_job_counts(job_id, **({"auto_accepted": 1} if ok else {"errors": 1}))
+            if ok is PAGE_COUNT_MISMATCH:
+                _queue_page_mismatch(
+                    job_id, folder_path, file_path, file_series, issue_text,
+                    file_year, 'metron', covered[1],
+                )
+            else:
+                update_bulk_job_counts(job_id, **({"auto_accepted": 1} if ok else {"errors": 1}))
             continue
 
         cache_key = (file_series, file_year)
@@ -1134,8 +1319,14 @@ def _process_oneshot_folder(
                 matched_via='oneshot_filename',
                 parsed_year=file_year,
                 replace=bool((options or {}).get("replace")),
+                check_pages=True,
             )
-            if ok:
+            if ok is PAGE_COUNT_MISMATCH:
+                _queue_page_mismatch(
+                    job_id, folder_path, file_path, file_series, issue_text,
+                    file_year, prov_name, matches[0],
+                )
+            elif ok:
                 update_bulk_job_counts(job_id, auto_accepted=1)
             else:
                 update_bulk_job_counts(job_id, errors=1)
