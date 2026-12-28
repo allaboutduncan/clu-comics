@@ -242,6 +242,28 @@ matches by name exactly as before. Auto-tag on move does not use it yet.
   the three automatic call sites pass the flag; a match the user chose in
   review is written. Only "too many" is judged, and a provider with no page
   count (ComicVine usually) never mismatches.
+- **A provider with no page count is judged against the folder (#919).**
+  ComicVine reports none, so a cvinfo folder never mismatched.
+  `_write_metadata(page_peers=)` then asks `match_guards.page_outlier`: the
+  same two figures against the median of the folder's other comics, at least
+  three of them, at most 25 counted. A folder of digests flags none. Series
+  folders only; a one-shot folder's files are unrelated.
+- **Bulk asks two more things of each file in a series folder (#919)**, both
+  ending in review, never a write. `series_mismatch`: the filename gives a
+  series foreign to the folder (`match_guards.foreign_series_name`, the rule
+  in `series-name-matching.md`); the review row carries the file's own series
+  for the search box and the issue its number names as the candidate.
+  `existing_tag_conflict`: a file skipped for having ComicInfo whose
+  `<Number>` contradicts its filename (`filename_contradicts_issue`), not
+  asked of a collected series. A match the user picks in review is written.
+- **The auto-taggers ask `core.auto_tag_guard.refusal` before they write**
+  (both in `app.py`, `models.comicvine.auto_fetch_metadata_for_folder`, and
+  the batch route outside one-shot folders): a foreign series name, or a
+  provider page count the archive exceeds. They have no review queue, so the
+  file is left untagged with one WARNING (batch: an error row with the
+  reason). A file they skip as already tagged is compared with its name
+  (`log_stale_tag`: WARNING once, then DEBUG); the tags are left alone.
+  `tests/unit/test_auto_tag_guard.py` asserts the app.py half structurally.
 - **A cover or name match writes its sidecars after the first file is
   written**, or at the end if no file was a page mismatch. A cvinfo persists
   the guess and exempts the folder from being resolved again. A series from

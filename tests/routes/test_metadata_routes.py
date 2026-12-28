@@ -2374,6 +2374,36 @@ class TestBatchUnmatchedIssues:
         assert result['unmatched'] == []
         assert 'can_select_issue' not in result['details'][0]
 
+    def test_a_file_naming_another_series_is_not_tagged(self, app, client, tmp_path):
+        """#919: the cvinfo gave the series and the filename the number; a
+        file from another series was tagged and renamed as that issue."""
+        from contextlib import ExitStack
+        folder = self._folder(tmp_path, filename="Chamber of Chills 001 (1951).cbz")
+        _make_cbz(str(folder / "Chamber of Chills 002 (1951).cbz"), with_comicinfo=False)
+        _make_cbz(str(folder / "Tomb of Terror 003 (1952).cbz"), with_comicinfo=False)
+
+        with ExitStack() as stack:
+            self._batch_stack(app, stack, [{"provider_type": "comicvine", "enabled": True}])
+            stack.enter_context(patch("models.comicvine.get_metadata_by_volume_id",
+                                      return_value={"Series": "Chamber of Chills", "Number": "3"}))
+            add = stack.enter_context(
+                patch("routes.metadata.add_comicinfo_to_cbz", return_value=True))
+            stack.enter_context(patch("core.database.update_file_index_from_comicinfo"))
+            stack.enter_context(patch("cbz_ops.rename.rename_comic_from_metadata",
+                                      side_effect=lambda p, m: (p, False)))
+            resp = client.post('/api/batch-metadata', json={
+                'directory': str(folder), 'library_id': 1,
+            })
+            body = resp.get_data(as_text=True)
+
+        result = _sse_complete_result(body)
+        written = sorted(os.path.basename(c.args[0]) for c in add.call_args_list)
+        assert written == ["Chamber of Chills 001 (1951).cbz",
+                           "Chamber of Chills 002 (1951).cbz"]
+        assert result['processed'] == 2 and result['errors'] == 1
+        refused = [d for d in result['details'] if d['status'] == 'error']
+        assert "Tomb of Terror" in refused[0]['reason']
+
     def test_successful_match_queues_nothing(self, app, client, tmp_path):
         from contextlib import ExitStack
         folder = self._folder(tmp_path, filename="Chamber of Chills 003 (1951).cbz")

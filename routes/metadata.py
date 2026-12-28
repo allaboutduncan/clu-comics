@@ -24,6 +24,7 @@ from datetime import datetime
 from flask import (Blueprint, request, jsonify, Response,
                    stream_with_context, current_app)
 import core.app_state as app_state
+from core import auto_tag_guard
 from core.app_logging import app_logger
 from core.auth import require_role
 from core.series_names import ascii_words
@@ -32,6 +33,7 @@ from core.filename_parse import (
     TRAILING_ISSUE,
     ends_with_issue_number,
     prefix_before_first_group,
+    series_name_in_filename,
 )
 from helpers.library import is_valid_library_path, resolve_provider_library_id
 from models import gcd, inducks, metron, comicvine, comicvine_sqlite
@@ -157,39 +159,9 @@ def extract_series_name_from_folder(folder_name):
     return s.strip()
 
 
-def extract_series_name_from_filename(filename):
-    """Best-effort series name extraction from a CBZ filename.
-
-    The one copy for the metadata-lookup paths (single-file, batch and bulk),
-    built on the anchor rule in core/filename_parse.py: in
-    "Series 001 (2014) - Title" the name ends where the issue number starts,
-    and the title after the year is not part of it.
-    """
-    if not filename:
-        return ""
-    s = os.path.splitext(filename)[0]
-    prefix, has_group = prefix_before_first_group(s)
-    if has_group and ends_with_issue_number(prefix):
-        s = prefix
-    else:
-        s = re.sub(r'\s*\(\d{4}\)', '', s)
-    # "Issue 3" / "Issue -1" first: the trailing-number strip below would take
-    # the digits and leave the word.
-    s = re.sub(rf'\s+Issue\s+{SIGN_CLASS}?\d+(?:\.\w+)?', '', s, flags=re.IGNORECASE)
-    # An explicit "#NNN" marks the issue wherever it sits; what follows it is
-    # an issue title ("Nightwing #117 - Absolute Power").
-    s = re.sub(rf'\s*#{SIGN_CLASS}?\d.*$', '', s)
-    # Exactly ONE trailing number is the issue. A signed or point issue
-    # ("-001", "001.5", "001 of 5") goes as one token; a second strip would
-    # take the "2099" out of "Spider-Man 2099 001". The glued form
-    # ("Comic-001") is tried only when the spaced one found nothing.
-    stripped, found = TRAILING_ISSUE.subn('', s)
-    if not found:
-        stripped = re.sub(r'\d{1,4}\s*$', '', s)
-    # Drop the separator a "Series - 003" style leaves behind. A name that is
-    # nothing but a number ("300 (1998)") keeps it.
-    stripped = re.sub(r'[\s\-_:;,]+$', '', stripped)
-    return (stripped or s).strip()
+# The body lives in core/filename_parse.py so the matching guards
+# (core/match_guards.py) can read a name without importing this module.
+extract_series_name_from_filename = series_name_in_filename
 
 
 def cover_series_samples(files):
@@ -2141,6 +2113,9 @@ def batch_metadata():
                         # the scrapers in UNTRUSTED_NOTES_MARKERS don't count.
                         if has_trusted_notes(existing.get('Notes') if existing else None):
                             app_logger.debug(f"Skipping {filename} - already has metadata")
+                            # Skipped, but not silently when its tags and its
+                            # name disagree about the issue (#919).
+                            auto_tag_guard.log_stale_tag(app_logger, file_path, existing)
                             result['skipped'] += 1
                             result['details'].append({'file': filename, 'status': 'skipped', 'reason': 'has metadata'})
                             continue
@@ -2640,6 +2615,24 @@ def batch_metadata():
                                 continue
                             if accept_match(try_fn):
                                 break
+
+                    # The series came from the folder and the number from the
+                    # filename. A file that names another series, or holds far
+                    # more pages than the matched issue, is not written (#919).
+                    # Not asked in a one-shot folder, whose files are unrelated
+                    # and matched one by one.
+                    refused = None
+                    if metadata and not is_oneshot:
+                        refused = auto_tag_guard.refusal(file_path, metadata)
+                    if refused:
+                        app_logger.warning(
+                            f"Not tagging {filename} as #{issue_number} from {source}: {refused}"
+                        )
+                        result['errors'] += 1
+                        result['details'].append(
+                            {'file': filename, 'status': 'error', 'reason': refused}
+                        )
+                        continue
 
                     if metadata:
                         # Generate and add ComicInfo.xml

@@ -5082,6 +5082,7 @@ def auto_fetch_metron_metadata(destination_path):
         from core.comicinfo import (
             read_comicinfo_from_zip, has_trusted_notes, is_zip_container,
         )
+        from core import auto_tag_guard
         from cbz_ops.rename import rename_comic_from_metadata
 
         # Check 1: Are Metron credentials configured?
@@ -5168,6 +5169,9 @@ def auto_fetch_metron_metadata(destination_path):
             existing = read_comicinfo_from_zip(file_path)
             if has_trusted_notes(existing.get("Notes") if existing else None):
                 app_logger.debug(f"Skipping {file_path} - already has metadata")
+                # Skipped, but not silently when its tags and its name
+                # disagree about the issue (#919).
+                auto_tag_guard.log_stale_tag(app_logger, file_path, existing)
                 continue
 
             # Extract issue number from filename
@@ -5201,6 +5205,16 @@ def auto_fetch_metron_metadata(destination_path):
 
             # Map to ComicInfo format
             metadata = map_to_comicinfo(issue_data)
+
+            # The series came from the folder and the number from the
+            # filename. A file that names another series, or holds far more
+            # pages than this issue, is left untagged (#919).
+            refused = auto_tag_guard.refusal(file_path, metadata)
+            if refused:
+                app_logger.warning(
+                    f"Not tagging {file_path} as #{issue_number}: {refused}"
+                )
+                continue
 
             # Generate and add ComicInfo.xml
             xml_content = generate_comicinfo_xml(metadata)
@@ -5281,6 +5295,7 @@ def auto_fetch_comicvine_sqlite_metadata(destination_path):
         from core.comicinfo import (
             read_comicinfo_from_zip, has_trusted_notes, is_zip_container,
         )
+        from core import auto_tag_guard
         from cbz_ops.rename import rename_comic_from_metadata
 
         # Check 1: Is the local ComicVine SQLite database configured and present?
@@ -5351,6 +5366,9 @@ def auto_fetch_comicvine_sqlite_metadata(destination_path):
             existing = read_comicinfo_from_zip(file_path)
             if has_trusted_notes(existing.get("Notes") if existing else None):
                 app_logger.debug(f"Skipping {file_path} - already has metadata")
+                # Skipped, but not silently when its tags and its name
+                # disagree about the issue (#919).
+                auto_tag_guard.log_stale_tag(app_logger, file_path, existing)
                 continue
 
             # Extract issue number from filename
@@ -5372,6 +5390,15 @@ def auto_fetch_comicvine_sqlite_metadata(destination_path):
             if not metadata:
                 app_logger.warning(
                     f"No local ComicVine metadata for {file_path}, issue #{issue_number}"
+                )
+                continue
+
+            # The series came from the folder and the number from the
+            # filename. A file that names another series is left untagged (#919).
+            refused = auto_tag_guard.refusal(file_path, metadata)
+            if refused:
+                app_logger.warning(
+                    f"Not tagging {file_path} as #{issue_number}: {refused}"
                 )
                 continue
 

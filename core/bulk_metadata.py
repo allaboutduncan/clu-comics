@@ -23,6 +23,7 @@ import zipfile
 from typing import Dict, List, Optional, Tuple
 
 import core.app_state as app_state
+from core import match_guards
 from core.app_logging import app_logger
 from core.comicinfo import find_comicinfo_in_zip
 from core.path_access import filter_buckets
@@ -581,41 +582,74 @@ PAGE_COUNT_MISMATCH = _PageCountMismatch()
 # A collected edition matched to a single issue (#907: 242 pages tagged as a
 # 36-page issue). Both must hold, so an ad-free digital copy, a giant-size
 # issue and a provider count that is a little off all pass.
-PAGE_MISMATCH_RATIO = 2.5
-PAGE_MISMATCH_MIN_EXTRA = 50
+PAGE_MISMATCH_RATIO = match_guards.PAGE_OUTLIER_RATIO
+PAGE_MISMATCH_MIN_EXTRA = match_guards.PAGE_OUTLIER_MIN_EXTRA
 
 
 def _page_count_mismatch(file_path: str, comicinfo: Optional[Dict]) -> bool:
     """True when the archive holds far more pages than the matched issue has.
 
-    Only "too many" is judged: a short file is a preview or a damaged copy,
-    not a different publication. A provider with no page count (ComicVine
-    usually), or an archive that cannot be counted, is never a mismatch.
+    The rule is ``match_guards.page_count_mismatch``, shared with the
+    auto-taggers: only "too many" is judged, and a provider with no page
+    count, or an archive that cannot be counted, is never a mismatch.
+    """
+    from core import comic_pages
+    found = match_guards.page_count_mismatch(
+        file_path, comicinfo, comic_pages.page_count)
+    if found:
+        app_logger.info(
+            f"[bulk-meta] {os.path.basename(file_path)} has {found[0]} pages, the "
+            f"matched issue {found[1]}; sent to review")
+    return bool(found)
+
+
+def _page_outlier(file_path: str, comicinfo: Optional[Dict],
+                  page_peers: Optional[Dict]) -> bool:
+    """True when the provider gave no page count and the archive is far
+    longer than the folder's other comics (#919).
+
+    ComicVine reports no page count, so ``_page_count_mismatch`` can never
+    fire for a folder resolved from a ComicVine cvinfo. The folder's own
+    comics are the baseline there (``match_guards.page_outlier``).
+    ``page_peers`` is ``{"paths": [...], "counts": {}}``, built once per
+    folder; without it nothing is compared.
+    """
+    if not page_peers or match_guards.provider_page_count(comicinfo):
+        return False
+    from core import comic_pages
+    found = match_guards.page_outlier(
+        file_path, page_peers.get("paths") or [], comic_pages.page_count,
+        page_peers.setdefault("counts", {}),
+    )
+    if found:
+        app_logger.info(
+            f"[bulk-meta] {os.path.basename(file_path)} has {found[0]} pages, the "
+            f"folder's other comics about {found[1]}; sent to review")
+    return bool(found)
+
+
+def _existing_tag_conflict(file_path: str, series_names_for_file) -> Optional[str]:
+    """The ``<Number>`` a file already carries when its filename names another.
+
+    A file with ComicInfo is skipped unless the job overwrites. That skip
+    used to compare nothing, so a tag written from a wrong match survived
+    every later run even after the file was renamed or moved (#919). Only
+    positive disagreement counts (``filename_contradicts_issue``); a file
+    that cannot be read, or carries no number, returns None.
     """
     try:
-        expected = int(float((comicinfo or {}).get("PageCount") or 0))
-    except (TypeError, ValueError):
-        return False
-    if expected <= 0:
-        return False
-    try:
-        from core import comic_pages
-        actual = comic_pages.page_count(file_path)
+        from core.comicinfo import read_comicinfo_from_zip
+        from helpers.collection import filename_contradicts_issue
+        existing = read_comicinfo_from_zip(file_path) or {}
+        number = str(existing.get("Number") or "").strip()
+        if number and filename_contradicts_issue(
+                os.path.basename(file_path), number, series_names_for_file):
+            return number
     except Exception as e:
         app_logger.debug(
-            f"Could not count pages of {os.path.basename(file_path)}: {type(e).__name__}")
-        return False
-    if not actual:
-        return False
-    mismatch = (
-        actual > expected * PAGE_MISMATCH_RATIO
-        and actual - expected >= PAGE_MISMATCH_MIN_EXTRA
-    )
-    if mismatch:
-        app_logger.info(
-            f"[bulk-meta] {os.path.basename(file_path)} has {actual} pages, the "
-            f"matched issue {expected}; sent to review")
-    return mismatch
+            f"Could not compare the tags of {os.path.basename(file_path)} "
+            f"with its name: {type(e).__name__}")
+    return None
 
 
 def _write_metadata(
@@ -629,12 +663,15 @@ def _write_metadata(
     parsed_year: Optional[int],
     replace: bool = False,
     check_pages: bool = False,
+    page_peers: Optional[Dict] = None,
 ):
     """Generate ComicInfo, write to CBZ, log the audit row.
 
     ``check_pages`` is for the automatic paths: a file with far more pages than
     the matched issue (``_page_count_mismatch``) is not written, and
     ``PAGE_COUNT_MISMATCH`` is returned for the caller to queue for review.
+    With ``page_peers`` (a series folder's comics), a provider that reports no
+    page count is replaced by the folder's own baseline (``_page_outlier``).
     That value is falsy and is never returned without the flag, so a caller
     that does not pass it (a match the user chose) still reads a plain bool.
 
@@ -651,7 +688,10 @@ def _write_metadata(
 
     try:
         comicinfo_dict = provider.to_comicinfo(issue, series)
-        if check_pages and _page_count_mismatch(file_path, comicinfo_dict):
+        if check_pages and (
+            _page_count_mismatch(file_path, comicinfo_dict)
+            or _page_outlier(file_path, comicinfo_dict, page_peers)
+        ):
             return PAGE_COUNT_MISMATCH
         xml_bytes = generate_comicinfo_xml(comicinfo_dict)
         if not xml_bytes:
@@ -881,16 +921,71 @@ def _process_folder(
         key = (i.issue_number or '').lstrip('0') or '0'
         issues_by_norm.setdefault(key, []).append(i)
 
+    # What a file in this folder may be called, and the folder's comics as a
+    # page-count baseline. Both are second opinions on "the folder's series
+    # plus the number in the filename" (#919).
+    try:
+        folder_comics = sorted(
+            f for f in os.listdir(folder_path)
+            if f.lower().endswith(match_guards.COMIC_EXTENSIONS)
+        )
+    except OSError:
+        folder_comics = [os.path.basename(f) for f in files]
+    home = match_guards.home_names(folder_path, [chosen_series.title], folder_comics)
+    page_peers = {
+        "paths": [
+            os.path.join(folder_path, f) for f in folder_comics
+            if f.lower().endswith(COMIC_EXTS)
+        ],
+        "counts": {},
+    }
+    try:
+        from helpers.collection import is_collected_series
+        collected = is_collected_series(
+            chosen_series.title, [{"name": i.title} for i in all_issues])
+    except Exception:
+        collected = False
+
     for file_path in files:
         progress["done"] += 1
         app_state.update_operation(op_id, current=progress["done"], detail=os.path.basename(file_path))
 
-        # Skip files that already have metadata (unless caller asked to overwrite).
+        issue_text = extract_issue_number(os.path.basename(file_path))
+        named_issues = (
+            issues_by_norm.get(issue_text.lstrip('0') or '0', []) if issue_text else []
+        )
+
+        # Skip files that already have metadata (unless caller asked to
+        # overwrite), but not one whose tags name a different issue than its
+        # filename: one of the two is wrong, and skipping kept it that way.
+        # Not asked of a collected series, where a trade is tagged <Number>1
+        # of its own volume.
         if not overwrite_existing and _has_existing_comicinfo(file_path):
-            update_bulk_job_counts(job_id, skipped=1)
+            if not collected and _existing_tag_conflict(file_path, home):
+                _queue_issue_review(
+                    job_id, folder_path, file_path, parsed_series, issue_text,
+                    parsed_year, 'existing_tag_conflict', chosen_provider,
+                    named_issues if len(named_issues) == 1 else [],
+                )
+            else:
+                update_bulk_job_counts(job_id, skipped=1)
             continue
 
-        issue_text = extract_issue_number(os.path.basename(file_path))
+        # A file whose name gives another series was dropped in the wrong
+        # folder; its number says nothing about this series' issues.
+        other_series = match_guards.foreign_series_name(
+            os.path.basename(file_path), home)
+        if other_series:
+            app_logger.debug(
+                f"[bulk-meta] {os.path.basename(file_path)} names '{other_series}', "
+                f"not '{chosen_series.title}'; sent to review")
+            _queue_issue_review(
+                job_id, folder_path, file_path, other_series, issue_text,
+                parsed_year, 'series_mismatch', chosen_provider,
+                named_issues if len(named_issues) == 1 else [],
+            )
+            continue
+
         if not issue_text:
             add_review_item(
                 job_id=job_id,
@@ -942,6 +1037,7 @@ def _process_folder(
                 parsed_year=parsed_year,
                 replace=replace,
                 check_pages=True,
+                page_peers=page_peers,
             )
             if ok is PAGE_COUNT_MISMATCH:
                 page_mismatches += 1
@@ -1004,6 +1100,20 @@ def _process_folder(
 def _queue_page_mismatch(job_id, folder_path, file_path, parsed_series, issue_text,
                          parsed_year, provider_name, issue: IssueResult) -> None:
     """Send a file whose page count contradicts its matched issue to review."""
+    _queue_issue_review(
+        job_id, folder_path, file_path, parsed_series, issue_text, parsed_year,
+        'page_count_mismatch', provider_name, [issue],
+    )
+
+
+def _queue_issue_review(job_id, folder_path, file_path, parsed_series, issue_text,
+                        parsed_year, reason, provider_name, issues) -> None:
+    """Send one file to review, offering ``issues`` as its candidates.
+
+    The candidate is the issue the automatic path would have written. It is
+    the user's to accept: a match chosen in review is written without the
+    checks that sent it here.
+    """
     add_review_item(
         job_id=job_id,
         folder_path=folder_path,
@@ -1011,7 +1121,7 @@ def _queue_page_mismatch(job_id, folder_path, file_path, parsed_series, issue_te
         parsed_series=parsed_series,
         parsed_issue=issue_text,
         parsed_year=parsed_year,
-        reason='page_count_mismatch',
+        reason=reason,
         candidates=[
             {
                 "provider": provider_name,
@@ -1022,6 +1132,7 @@ def _queue_page_mismatch(job_id, folder_path, file_path, parsed_series, issue_te
                 "cover_url": issue.cover_url,
                 "series_id": issue.series_id,
             }
+            for issue in issues
         ],
     )
     update_bulk_job_counts(job_id, needs_review=1)

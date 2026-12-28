@@ -942,3 +942,206 @@ class TestCollectedSeriesIssuePosition:
 
         assert _found(status) == owned
         assert status[owned[0]]["file_path"].endswith(filename)
+
+
+def _scan(tmp_path, name, filenames, issues, pattern=""):
+    from helpers.collection import match_issues_to_collection
+
+    series_id, path = _setup_named(tmp_path, name, filenames, issues, pattern)
+    issue_objs, series_obj = _objs(series_id)
+    return match_issues_to_collection(path, issue_objs, series_obj, use_cache=False), path
+
+
+class TestFilenameTierChecksTheSeries:
+    """#919: the last tier compared only the number, so a file from another
+    series dropped in the folder was that series' issue."""
+
+    OWN = [f"Spectacular Spider-Man Annual {n:03d} (1979).cbz" for n in (1, 2, 3)]
+
+    def test_a_file_naming_another_series_is_not_the_issue(self, db_connection, tmp_path):
+        status, _ = _scan(
+            tmp_path, "Spectacular Spider-Man Annual",
+            self.OWN + ["Amazing Spider-Man Annual 006 (1969).cbz"],
+            ["1", "2", "3", "6"],
+        )
+        assert _found(status) == ["1", "2", "3"]
+
+    def test_the_series_own_file_still_is(self, db_connection, tmp_path):
+        status, _ = _scan(
+            tmp_path, "Spectacular Spider-Man Annual",
+            self.OWN + ["Spectacular Spider-Man Annual 006 (1979).cbz"],
+            ["1", "2", "3", "6"],
+        )
+        assert _found(status) == ["1", "2", "3", "6"]
+
+    @pytest.mark.parametrize("name, filenames", [
+        # The library's own spelling, shared by every file.
+        ("Legion of Super-Heroes", ["Legionnaires United 001.cbz", "Legionnaires United 002.cbz"]),
+        # An initialism.
+        ("Amazing Spider-Man", ["ASM 001.cbz", "ASM 002.cbz"]),
+        # A longer and a shorter form of one name.
+        ("Uncanny X-Men", ["X-Men 001 (1963).cbz", "X-Men 002 (1963).cbz"]),
+        # A lone oddly named file is its folder's convention.
+        ("Batman", ["Dark Knight Detective 001.cbz"]),
+        # No series in the name at all.
+        ("Batman", ["001.cbz", "002.cbz"]),
+    ])
+    def test_a_library_naming_the_series_its_own_way_is_still_owned(
+            self, db_connection, tmp_path, name, filenames):
+        status, _ = _scan(tmp_path, name, filenames, ["1", "2"])
+        assert _found(status) == [str(n) for n in range(1, len(filenames) + 1)]
+
+    def test_its_tags_still_decide(self, db_connection, tmp_path):
+        """4b goes by the file's ComicInfo, whatever the file is called."""
+        import os
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Batman", ["Batman 001.cbz", "Batman 002.cbz"],
+                                       ["1", "2", "6"], "")
+        _cbz(os.path.join(path, "Some Other Name 006.cbz"), "Batman", 6)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["1", "2", "6"]
+
+
+class TestNumberWithoutASeriesTag:
+    """#919: a ComicInfo with a <Number> and an empty <Series> matched in any
+    folder, ahead of the number the filename names."""
+
+    def _file(self, path, filename, number):
+        import os
+        import zipfile
+
+        with zipfile.ZipFile(os.path.join(path, filename), "w") as zf:
+            zf.writestr("ComicInfo.xml", f"<ComicInfo><Number>{number}</Number></ComicInfo>")
+
+    def test_the_filename_number_outranks_a_stray_number(self, db_connection, tmp_path):
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Alpha Flight", [], ["6", "8"], "")
+        self._file(path, "Alpha Flight 008 (1983).cbz", 6)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["8"]
+
+    def test_a_name_with_no_number_is_still_matched_by_its_tag(self, db_connection, tmp_path):
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Alpha Flight", [], ["6", "8"], "")
+        self._file(path, "Alpha Flight - Snowbird.cbz", 6)
+        issue_objs, series_obj = _objs(series_id)
+
+        status = match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert _found(status) == ["6"]
+
+
+class TestTwoFilesNamingOneIssue:
+    """#919: the first file in os.listdir order won and the other vanished
+    from the collection view with nothing logged."""
+
+    FILES = ["Cloak and Dagger 002 (1983) (1).cbz", "Cloak and Dagger 002 (1983).cbz"]
+
+    def test_the_winner_does_not_depend_on_listing_order(self, db_connection, tmp_path):
+        import os
+        from unittest.mock import patch
+        from helpers.collection import match_issues_to_collection
+
+        series_id, path = _setup_named(tmp_path, "Cloak and Dagger", self.FILES, ["2", "3"], "")
+        issue_objs, series_obj = _objs(series_id)
+        winners = set()
+        for order in (self.FILES, self.FILES[::-1]):
+            with patch("helpers.collection.os.listdir", return_value=list(order)):
+                status = match_issues_to_collection(
+                    path, issue_objs, series_obj, use_cache=False)
+            winners.add(os.path.basename(status["2"]["file_path"]))
+
+        assert winners == {"Cloak and Dagger 002 (1983).cbz"}
+
+    def test_the_file_left_out_is_reported(self, db_connection, tmp_path, caplog):
+        import logging
+        from helpers import collection
+
+        collection._scan_findings_seen.clear()
+        with caplog.at_level(logging.WARNING, logger=collection.app_logger.name):
+            _scan(tmp_path, "Cloak and Dagger", self.FILES, ["2", "3"])
+
+        lines = [r.getMessage() for r in caplog.records if "need a look" in r.getMessage()]
+        assert len(lines) == 1
+        assert "'Cloak and Dagger 002 (1983) (1).cbz' names #2" in lines[0]
+        assert "'Cloak and Dagger 002 (1983).cbz' already holds" in lines[0]
+
+    def test_an_unchanged_folder_is_reported_once(self, db_connection, tmp_path, caplog):
+        import logging
+        from helpers import collection
+        from helpers.collection import match_issues_to_collection
+
+        collection._scan_findings_seen.clear()
+        series_id, path = _setup_named(tmp_path, "Cloak and Dagger", self.FILES, ["2", "3"], "")
+        issue_objs, series_obj = _objs(series_id)
+        with caplog.at_level(logging.WARNING, logger=collection.app_logger.name):
+            for _ in range(3):
+                match_issues_to_collection(path, issue_objs, series_obj, use_cache=False)
+
+        assert sum("need a look" in r.getMessage() for r in caplog.records) == 1
+
+
+class TestScanFindings:
+    """What a scan reports about files it could not take at their word."""
+
+    def _findings(self, tmp_path, name, plain, tagged, issues):
+        import os
+        from helpers import collection
+
+        captured = {}
+        real = collection.scan_findings
+
+        def spy(*args, **kwargs):
+            captured["findings"] = real(*args, **kwargs)
+            return captured["findings"]
+
+        series_id, path = _setup_named(tmp_path, name, plain, issues, "")
+        for filename, series, number in tagged:
+            _cbz(os.path.join(path, filename), series, number)
+        issue_objs, series_obj = _objs(series_id)
+        collection._scan_findings_seen.clear()
+        from unittest.mock import patch
+        with patch.object(collection, "scan_findings", side_effect=spy):
+            collection.match_issues_to_collection(
+                path, issue_objs, series_obj, use_cache=False)
+        return dict(captured["findings"])
+
+    def test_a_clean_folder_reports_nothing(self, db_connection, tmp_path):
+        assert self._findings(
+            tmp_path, "Batman", ["Batman 001.cbz", "Batman 002.cbz"], [], ["1", "2", "3"]
+        ) == {}
+
+    def test_a_file_matching_no_issue_is_not_a_finding(self, db_connection, tmp_path):
+        assert self._findings(
+            tmp_path, "Batman", ["Batman 001.cbz", "Batman 099.cbz"], [], ["1", "2"]
+        ) == {}
+
+    def test_a_foreign_file(self, db_connection, tmp_path):
+        found = self._findings(
+            tmp_path, "Batman",
+            ["Batman 001.cbz", "Batman 002.cbz", "Superman 003.cbz"], [], ["1", "2", "3"],
+        )
+        assert found == {"Superman 003.cbz": "names another series ('Superman')"}
+
+    def test_tags_that_disagree_with_the_name(self, db_connection, tmp_path):
+        """The #792 rule stands (the tag wins), but it is no longer silent."""
+        found = self._findings(
+            tmp_path, "Alpha Flight", [],
+            [("Alpha Flight 008 (1983).cbz", "Alpha Flight", 6)], ["6", "8"],
+        )
+        assert found == {"Alpha Flight 008 (1983).cbz": "tagged #6 but named #8"}
+
+    def test_tags_that_agree_are_not_a_finding(self, db_connection, tmp_path):
+        assert self._findings(
+            tmp_path, "Alpha Flight", [],
+            [("Alpha Flight 006 (1983).cbz", "Alpha Flight", 6)], ["6", "8"],
+        ) == {}

@@ -54,9 +54,37 @@ Things that look arbitrary and are not:
 - **A name made only of optional words stays a literal too** (`&`, `And`).
   Every word optional is the same empty pattern by another route.
 - **`match_issues_to_collection`'s ComicInfo tier is a raw substring test, and
-  tightening it changes nothing.** Its last tier (4c) has no series check at
-  all, so whatever 4b refused 4c would take. That matcher is loose *about the
-  series* by design; the one that moves files is `match_wanted_issues_to_files`.
+  tightening it changes little.** Its last tier (4c) asks only whether the
+  filename names another series outright (below), so most of what 4b refused
+  4c would take. That matcher is loose *about the series* by design; the one
+  that moves files is `match_wanted_issues_to_files`.
+- **4c refuses a file whose name gives another series (#919).** `Amazing
+  Spider-Man Annual 006` in the Spectacular Spider-Man Annual folder was that
+  series' #6, read as owned, and bulk metadata then tagged and renamed it.
+  `core/match_guards.py` decides: the name the file carries
+  (`filename_parse.series_name_in_filename`) must be foreign to every *home
+  name*: the series name, the folder's own name, and the name most of the
+  folder's files carry (two files, or the only name there). The comparison is
+  `same_series_loosely`: one squashed label inside the other, or an
+  initialism (`ASM`). It is deliberately looser than the filing rule. A
+  library that calls a series something else must not read as missing and be
+  downloaded again, so only a file that disagrees with the provider, the
+  folder *and* its neighbours is held back. A name with no series (`001.cbz`)
+  is never foreign. 4a and 4b are not asked: the pattern carries the series
+  name and a tag outranks the filename. Shipped a purge
+  (`collection_status_foreign_series_purge`).
+- **A `<Number>` with no `<Series>` does not outrank the filename's number
+  (#919).** 4b accepted an empty series, so a stray number matched in any
+  folder. It still matches a name no number is read from.
+- **The scan lists files in a fixed order, shortest name first**, so of two
+  files naming one issue the one without a copy suffix wins on every
+  filesystem. `scan_findings` reports what the view cannot show: a file that
+  names an issue another file holds, a foreign file, and a file matched by
+  tags to an issue its name does not give (the #792 rule stands; it is just no
+  longer silent). One WARNING per series, only when the findings change
+  (`_scan_findings_seen`): a folder with a spare file and a missing issue is
+  re-scanned on every view. A file that simply matches no issue is not a
+  finding. Not on Library Health.
 - **4c is not loose about the number (#792, #795).** It used to search each
   filename for the wanted number anywhere, so `Batman 400 - Knightfall Part 1`
   was also #1 and `Spider-Man 2099 005` was also #2099; those issues read as
