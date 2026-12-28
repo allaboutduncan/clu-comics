@@ -14276,9 +14276,14 @@ def find_mapped_series_by_cv_id(cv_id, exclude_id=None):
         return []
 
 
-def find_series_mapped_to_folder(folder_path):
+def list_series_mapped_to_folder(folder_path):
     """The series rows whose ``mapped_path`` is ``folder_path``:
     ``[{id, name, cv_id, volume_year}]``. Empty on no match or error.
+
+    Not ``find_series_mapped_to_folder``, which answers a different question
+    (is the folder taken by *another* series?) with one ``{id, name}``. The
+    two once shared that name; this one, defined later, replaced the other
+    and every Map and Subscribe request failed.
 
     The stored path is compared as written, with and without a trailing
     separator and normalised; it is not case-folded.

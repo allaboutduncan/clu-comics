@@ -106,8 +106,8 @@ def mapped_folder_ids(folder: str) -> Optional[Dict]:
     from helpers.comicvine_ids import cv_id_from_series_id, is_comicvine_series_id
 
     try:
-        from core.database import find_series_mapped_to_folder
-        rows = find_series_mapped_to_folder(folder)
+        from core.database import list_series_mapped_to_folder
+        rows = list_series_mapped_to_folder(folder)
     except Exception as e:
         app_logger.debug(f"Could not read the series mapped to {folder}: {e}")
         return None
