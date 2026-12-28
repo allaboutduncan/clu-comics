@@ -1708,7 +1708,16 @@ def get_result_parts(result: dict, *, cache=None) -> list[dict]:
     if cache is not None and key in cache:
         return cache[key]
     parts = get_download_parts(key[0], stored_download_url=key[1])
-    if parts and cache is not None:
+    # get_download_parts returns a nonempty, all-None links sentinel when
+    # resolution fails. Cache only if every part offers a supported link;
+    # otherwise the next issue must be able to retry a recovered post.
+    if cache is not None and isinstance(parts, list) and parts and all(
+        isinstance(part, dict) and isinstance(part.get("links"), dict)
+        and any(isinstance(url, str) and url.strip()
+                for provider, url in part["links"].items()
+                if provider in PROVIDER_LABELS)
+        for part in parts
+    ):
         cache[key] = parts
     return parts
 
