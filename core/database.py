@@ -14285,24 +14285,28 @@ def list_series_mapped_to_folder(folder_path):
     two once shared that name; this one, defined later, replaced the other
     and every Map and Subscribe request failed.
 
-    The stored path is compared as written, with and without a trailing
-    separator and normalised; it is not case-folded.
+    Both compare ``_folder_key`` of the stored path and of the one asked
+    about, so they cannot disagree about whether a folder is mapped. This one
+    used to match the stored string against a few spellings of the argument
+    and never normalised the stored side: a mapping saved as ``/data/DC//X``
+    was "taken" for Map and "unmapped" for bulk metadata, which then resolved
+    the folder by its covers.
     """
     if not folder_path:
         return []
-    stripped = folder_path.rstrip("/\\") or folder_path
-    variants = {folder_path, stripped, os.path.normpath(folder_path)}
-    variants |= {stripped + "/", stripped + os.sep}
-    variants = sorted(variants)
     try:
         with db_conn() as conn:
             if not conn:
                 return []
+            conn.create_function("folder_key", 1, _folder_key)
             rows = conn.execute(
-                "SELECT id, name, cv_id, volume_year FROM series "
-                "WHERE mapped_path IN (" + ",".join("?" * len(variants)) + ") "
-                "ORDER BY id",
-                variants,
+                """
+                SELECT id, name, cv_id, volume_year FROM series
+                WHERE mapped_path IS NOT NULL AND mapped_path != ''
+                  AND folder_key(mapped_path) = ?
+                ORDER BY id
+                """,
+                (_folder_key(folder_path),),
             ).fetchall()
             return [dict(r) for r in rows]
     except Exception as e:

@@ -231,6 +231,10 @@ matches by name exactly as before. Auto-tag on move does not use it yet.
   falls through to the cover. Callers: `core.bulk_metadata._mapped_series`
   and `routes.metadata._metron_series_for_folder`, whose caller hands the
   mapped volume id to the ComicVine step. An existing cvinfo still wins.
+  The rows come from `list_series_mapped_to_folder`, which compares
+  `_folder_key` of both paths exactly as Map/Subscribe's
+  `find_series_mapped_to_folder` does, so the two cannot disagree about
+  whether a folder is mapped (`tests/unit/test_series_folder_lookups_agree.py`).
 - **Bulk refuses an automatic write when the archive has far more pages than
   the matched issue** (`_page_count_mismatch`: over 2.5x and at least 50
   more). `_write_metadata(check_pages=True)` returns the falsy
