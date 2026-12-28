@@ -21,15 +21,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 
 SKIP_DIRS = {".claude", ".git", "node_modules", "__pycache__", "venv", ".venv", "tests"}
 
-# Redefinitions that predate this test: (relative path, scope, name). Each is
-# a dead first copy shadowed by a later one with the same contract. Remove an
-# entry when the dead copy is deleted; never add one.
-KNOWN = {
-    ("models/getcomics.py", "<module>", "get_publication_types"),
-    ("models/getcomics.py", "<module>", "get_variant_types"),
-    ("models/getcomics.py", "<module>", "get_format_variants"),
-    ("models/getcomics.py", "<module>", "get_crossover_keywords"),
-}
+# Redefinitions allowed to stay: (relative path, scope, name). Empty, and
+# meant to stay empty: delete the dead copy instead of listing it.
+KNOWN = set()
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
