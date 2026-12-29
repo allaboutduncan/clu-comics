@@ -3,7 +3,10 @@ import os
 import re
 import shutil
 import hashlib
+import json
 import random
+import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -2665,12 +2668,24 @@ def check_integrity(db_path: Optional[str] = None, quick: bool = True):
 
 
 def _file_md5(filepath):
-    """MD5 of a file (fast change/dedup fingerprint, not for security)."""
+    """MD5 of a file (fast change/dedup fingerprint, not for security).
+
+    **Never call this on the live database**, or open its ``.db``/``-wal``/
+    ``-shm`` any other way than through SQLite. Closing any descriptor on a
+    file drops every POSIX lock this process holds on it, SQLite's included.
+    ``monitor.py`` then takes itself for the last user of the database and
+    deletes the WAL this process is still writing to. Hash a
+    ``_consistent_snapshot`` instead.
+    """
     h = hashlib.md5(usedforsecurity=False)
     with open(filepath, "rb") as f:
         for chunk in iter(lambda: f.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# Reading and deflating the whole database, on what may be a slow volume.
+_QUARANTINE_TIMEOUT_SECONDS = 900
 
 
 def _quarantine_corrupt_db(db_path: str, max_snapshots: int = 3):
@@ -2681,30 +2696,42 @@ def _quarantine_corrupt_db(db_path: str, max_snapshots: int = 3):
     ``_cleanup_old_backups`` never evicts good backups and ``list_backups()``
     never offers them for restore. Returns the snapshot name, or None when a
     snapshot for this exact corrupt DB already exists / on failure.
+
+    This has to be a raw copy (the backup API can refuse a malformed source),
+    so ``core/db_raw_snapshot.py`` makes it in a child process: reading the
+    live files here would drop SQLite's locks on them. See ``_file_md5``.
     """
+    partial = None
     try:
         cache_dir = os.path.dirname(db_path)
-        current_hash = _file_md5(db_path)
         marker = os.path.join(cache_dir, ".db_corrupt_hash")
+        known_hash = ""
         if os.path.exists(marker):
             with open(marker, "r") as f:
-                if f.read().strip() == current_hash:
-                    return None  # Already quarantined this exact corrupt DB.
+                known_hash = f.read().strip()
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         snap_name = f"comic_utils_corrupt_{timestamp}.zip"
         snap_path = os.path.join(cache_dir, snap_name)
-        with zipfile.ZipFile(snap_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(db_path, "comic_utils.db")
-            for suffix, arcname in (("-wal", "comic_utils.db-wal"),
-                                    ("-shm", "comic_utils.db-shm")):
-                try:
-                    zf.write(db_path + suffix, arcname)
-                except (FileNotFoundError, OSError):
-                    pass
+        partial = snap_path + ".partial"
+        script = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "db_raw_snapshot.py"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", script],
+            input=json.dumps(
+                {"db": db_path, "dest": snap_path, "known_hash": known_hash}
+            ),
+            capture_output=True, text=True, timeout=_QUARANTINE_TIMEOUT_SECONDS,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip()[-500:] or f"exit {proc.returncode}")
+        outcome = json.loads(proc.stdout)
+        if not outcome["written"]:
+            return None  # Already quarantined this exact corrupt DB.
 
         with open(marker, "w") as f:
-            f.write(current_hash)
+            f.write(outcome["hash"])
 
         # Keep only the newest few corrupt snapshots.
         snaps = sorted(
@@ -2723,6 +2750,12 @@ def _quarantine_corrupt_db(db_path: str, max_snapshots: int = 3):
     except Exception as e:
         app_logger.error(f"Could not quarantine corrupt database: {e}")
         return None
+    finally:
+        if partial and os.path.exists(partial):
+            try:
+                os.remove(partial)
+            except OSError:
+                pass
 
 
 def _consistent_snapshot(db_path: str, dest_path: str):
@@ -2826,22 +2859,14 @@ def backup_database(max_backups: int = 3, force: bool = False,
 
         cache_dir = os.path.dirname(db_path)
 
-        current_hash = _file_md5(db_path)
-
-        # Check last backup hash unless caller forced
         hash_file = os.path.join(cache_dir, ".db_backup_hash")
-        if not force and os.path.exists(hash_file):
-            with open(hash_file, "r") as f:
-                last_hash = f.read().strip()
-            if last_hash == current_hash:
-                app_logger.debug("Database unchanged since last backup, skipping")
-                return None
 
         backup_name = _next_free_backup_name(cache_dir)
         backup_path = os.path.join(cache_dir, backup_name)
 
-        # Snapshot to a temp file first, then archive that. Nothing reads the
-        # live file directly.
+        # Snapshot to a temp file first, then hash and archive that. Nothing
+        # may read the live file directly: see _file_md5. Hashing the snapshot
+        # also sees commits that are still only in the WAL.
         snapshot_path = os.path.join(cache_dir, f".{backup_name}.snapshot")
         if os.path.exists(snapshot_path):
             os.remove(snapshot_path)
@@ -2861,6 +2886,16 @@ def backup_database(max_backups: int = 3, force: bool = False,
 
                 note_db_error(e, "backup_database")
                 return _quarantine_corrupt_db(db_path)
+
+            current_hash = _file_md5(snapshot_path)
+
+            # Check last backup hash unless caller forced
+            if not force and os.path.exists(hash_file):
+                with open(hash_file, "r") as f:
+                    last_hash = f.read().strip()
+                if last_hash == current_hash:
+                    app_logger.debug("Database unchanged since last backup, skipping")
+                    return None
 
             with zipfile.ZipFile(backup_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.write(snapshot_path, "comic_utils.db")
