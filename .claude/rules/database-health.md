@@ -5,6 +5,7 @@ paths:
   - "core/db_maintenance.py"
   - "core/db_repair.py"
   - "core/db_lock.py"
+  - "core/db_raw_snapshot.py"
   - "routes/database.py"
   - "tools/repair_db.py"
   - "static/js/database_panel.js"
@@ -26,6 +27,7 @@ impossible to miss, and stop causing it.
 | `core/db_health.py` | Corruption classification, the in-memory error ledger, `describe_storage()`, and the scheduled `run_scheduled_health_check()` |
 | `core/db_maintenance.py` | `checkpoint_wal`, `compact_database`, `optimize_database`, `get_page_stats`, `shutdown_checkpoint` |
 | `core/db_repair.py` | Salvage orchestration over `tools/repair_db.py`: candidate, row-count diff, guided swap |
+| `core/db_raw_snapshot.py` | Child-process script that makes the raw quarantine copy (see the rule below) |
 | `core/db_lock.py` | The cross-process lock that serialises `init_db()` |
 | `routes/database.py` | The whole `/api/database/*` surface (owner-only by path prefix) |
 
@@ -63,6 +65,21 @@ Things that look arbitrary and are not:
 > of this sequence is exactly how the old restore came to validate one database
 > and then move a *different* WAL over it.
 
+> **Never open the live `.db`, `-wal` or `-shm` with anything but SQLite in a
+> process that uses the database.** Closing *any* descriptor on a file drops
+> every POSIX lock the process holds on it. `backup_database` hashed the live
+> file with `open()`, so SQLite's locks vanished while a connection was open.
+> `monitor.py`, closing its own connection, then took itself for the last user,
+> checkpointed and deleted the `-wal` the app was still writing to: "disk I/O
+> error", then "database disk image is malformed". To read the content, take a
+> `_consistent_snapshot` and read that. When it must be the raw bytes (the
+> quarantine copy), do it in a child process (`core/db_raw_snapshot.py`).
+> `tests/integration/test_db_live_file_locks.py` pins both; its real two-process
+> reproduction runs on POSIX only, because Windows locks are per handle.
+
+- **The unchanged-since-last-backup check hashes the snapshot.** The main file
+  alone does not show commits still in the WAL, so a changed database was
+  skipped as unchanged.
 - **A backup never installs a `-wal`.** Backups now hold exactly one member,
   `comic_utils.db`, produced by `sqlite3.Connection.backup()` (`pages=-1`, one
   step — the incremental form restarts whenever a writer commits, so on a busy
