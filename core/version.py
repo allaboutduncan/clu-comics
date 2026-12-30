@@ -4,9 +4,11 @@ Version information for Comic Library Utilities (CLU)
 
 __version__ = "7.6"
 
-# How CLU identifies itself to metadata providers that ask clients not to
-# pretend to be a browser (Metron, MangaDex, MangaUpdates, Bedetheque,
-# AniList). Providers fronted by a Cloudflare bot check that 403s non-browser
-# agents (ComicVine, comics.org) use models.providers.base's
+# How CLU identifies itself on every outbound request: indexers, download
+# clients, media servers, GitHub, and the metadata providers. Never let a
+# request go out as requests' default ``python-requests/x``, which NZBGeek's
+# Cloudflare refuses (tests/unit/test_outbound_user_agent.py).
+# The exception is a provider whose Cloudflare bot check 403s non-browser
+# agents (ComicVine, comics.org): those use models.providers.base's
 # DEFAULT_PROVIDER_USER_AGENT instead.
 CLU_USER_AGENT = f"CLU/{__version__}"

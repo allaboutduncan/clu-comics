@@ -459,3 +459,15 @@ class TestWantedSweepRequest:
         monkeypatch.setattr(trigger, "request_sweep_after_watch_drains", boom)
         un._set_status("d1", "complete", percent=100)
         assert un.usenet_downloads["d1"]["status"] == "complete"
+
+
+class TestFetchNzbUserAgent:
+
+    @patch("requests.get")
+    def test_nzb_fetch_names_clu(self, mock_get):
+        """NZBGeek's Cloudflare refuses requests' default agent."""
+        from core.version import CLU_USER_AGENT
+
+        mock_get.return_value = MagicMock(status_code=200, content=b"<nzb/>")
+        assert un._fetch_nzb("https://x/a.nzb") == b"<nzb/>"
+        assert mock_get.call_args.kwargs["headers"]["User-Agent"] == CLU_USER_AGENT

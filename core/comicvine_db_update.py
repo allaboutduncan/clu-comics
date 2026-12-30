@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from core.app_logging import app_logger
+from core.version import CLU_USER_AGENT
 
 # Not rendered anywhere. The settings page describes the cadence, not the host.
 _BASE_URL = "https://localcv.nerdfirehurricane.com/"
@@ -185,7 +186,10 @@ def probe():
     ``models.metron.list_reading_lists_modified_since``.
     """
     try:
-        resp = requests.head(_ZIP_URL, allow_redirects=True, timeout=(10, 30))
+        resp = requests.head(
+            _ZIP_URL, headers={"User-Agent": CLU_USER_AGENT},
+            allow_redirects=True, timeout=(10, 30),
+        )
         resp.raise_for_status()
         headers = resp.headers
     except Exception as e:
@@ -312,7 +316,10 @@ def _download_zip(dest, say):
     mirror can republish between the two requests, and a stale stamp over a
     fresh database costs a second 541 MB download at the next check.
     """
-    with requests.get(_ZIP_URL, stream=True, timeout=(30, 300)) as resp:
+    with requests.get(
+        _ZIP_URL, headers={"User-Agent": CLU_USER_AGENT},
+        stream=True, timeout=(30, 300),
+    ) as resp:
         # A 403/404 is an answer, not a hiccup -- retrying only burns time.
         if resp.status_code in (403, 404):
             raise UpdateError(

@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from core.app_logging import app_logger
 from core.log_redact import redact_url
+from core.version import CLU_USER_AGENT
 from .base import BaseIndexer, IndexerType, NZBSearchResult
 from . import register_indexer
 
@@ -49,6 +50,7 @@ class NewznabIndexer(BaseIndexer):
                     "apikey": cfg.api_key or "",
                     "o": "xml",
                 },
+                headers={"User-Agent": CLU_USER_AGENT},
                 timeout=_TIMEOUT,
             )
             if resp.status_code != 200:
@@ -108,7 +110,10 @@ class NewznabIndexer(BaseIndexer):
             import requests
             from defusedxml import ElementTree
 
-            resp = requests.get(url, params=params, timeout=_TIMEOUT)
+            resp = requests.get(
+                url, params=params, headers={"User-Agent": CLU_USER_AGENT},
+                timeout=_TIMEOUT,
+            )
             if resp.status_code != 200:
                 self.last_error = f"HTTP {resp.status_code} from {redact_url(url)}"
                 app_logger.warning(

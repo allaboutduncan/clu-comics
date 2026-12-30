@@ -31,6 +31,7 @@ from typing import List, Optional, Tuple
 
 from core.app_logging import app_logger
 from core.log_redact import redact_url
+from core.version import CLU_USER_AGENT
 from .base import BaseDownloadClient, ClientType, DownloadStatus, NZBSubmitResult
 from . import register_download_client
 
@@ -230,6 +231,7 @@ class AirDCPPClient(BaseDownloadClient):
         try:
             resp = requests.request(
                 method, url, auth=self._auth(), timeout=kwargs.pop("timeout", _TIMEOUT),
+                headers={"User-Agent": CLU_USER_AGENT},
                 **kwargs
             )
         except requests.exceptions.ConnectionError:

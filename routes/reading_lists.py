@@ -77,6 +77,7 @@ from models.comicvine import (
 from core.app_logging import app_logger
 import core.app_state as app_state
 from core.task_registry import TaskRegistry
+from core.version import CLU_USER_AGENT
 
 reading_lists_bp = Blueprint('reading_lists', __name__)
 
@@ -430,7 +431,7 @@ def import_list():
             url = converted
             app_logger.info(f"Converted to raw URL: {url}")
 
-        response = requests.get(url, timeout=30)
+        response = requests.get(url, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
         response.raise_for_status()
 
         content = response.text
@@ -926,7 +927,10 @@ def _fetch_github_tree(spec):
         resp = requests.get(
             cbl_repos.tree_api_url(spec),
             timeout=30,
-            headers={"Accept": "application/vnd.github.v3+json"},
+            headers={
+                "Accept": "application/vnd.github.v3+json",
+                "User-Agent": CLU_USER_AGENT,
+            },
         )
     except requests.RequestException as e:
         raise GithubTreeError(f"Could not reach GitHub: {e}") from e
@@ -1165,7 +1169,7 @@ def _batch_import_worker(task_id, url, filename, rename_pattern):
     _import_semaphore.acquire()
     try:
         import_tasks[task_id]['message'] = 'Downloading...'
-        resp = requests.get(url, timeout=30)
+        resp = requests.get(url, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
         resp.raise_for_status()
         content = resp.text
         process_cbl_import(task_id, content, filename, url, rename_pattern)
