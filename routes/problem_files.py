@@ -198,18 +198,28 @@ def api_salvage():
     is rewritten, so every entry for it is cleared once the integrity re-check
     agrees, the same as a successful Rebuild.
     """
-    from helpers.library import is_critical_path
-    from core.problem_files import clear_problem, get_problem, has_problem
-
     path, source, error = _path_and_source()
     if error:
         return error
+    payload, status = _salvage_listed(path, source)
+    return jsonify(payload), status
+
+
+def _salvage_listed(path, source):
+    """Salvage one listed archive. Returns ``(payload, http_status)``.
+
+    The whole of Salvage rebuild, for the row's own button and for a selection
+    (``_start_background``) alike.
+    """
+    from helpers.library import is_critical_path
+    from core.problem_files import clear_problem, get_problem, has_problem
+
     if not has_problem(path):
-        return jsonify({"success": False, "error": "Not a listed problem file"}), 404
+        return {"success": False, "error": "Not a listed problem file"}, 404
     if not path.lower().endswith((".cbz", ".zip")) or not os.path.isfile(path):
-        return jsonify({"success": False, "error": "Only a CBZ archive can be salvaged"}), 400
+        return {"success": False, "error": "Only a CBZ archive can be salvaged"}, 400
     if is_critical_path(path):
-        return jsonify({"success": False, "error": "That path is protected"}), 403
+        return {"success": False, "error": "That path is protected"}, 403
 
     from cbz_ops.salvage import salvage_cbz
 
@@ -228,15 +238,53 @@ def api_salvage():
             clear_problem(path)
 
     remaining = get_problem(path, source)
-    return jsonify(
-        {
-            "success": True,
-            "fixed": result["ok"] and remaining is None,
-            "message": result["message"],
-            "salvaged": result["salvaged"],
-            "failed": result["failed"],
-        }
+    return {
+        "success": True,
+        "fixed": result["ok"] and remaining is None,
+        "message": result["message"],
+        "salvaged": result["salvaged"],
+        "failed": result["failed"],
+    }, 200
+
+
+# What Rebuild (cbz_ops.single_file.convert_to_cbz) reads.
+_REBUILD_EXTENSIONS = (".cbz", ".cbr", ".rar")
+
+
+def _rebuild_listed(path, source):
+    """Rebuild one listed comic for a selection. Returns ``(outcome, reason)``.
+
+    Runs the same subprocess the row's Rebuild button streams
+    (``/stream/single_file``), so the two are one rebuild: it records or clears
+    its own Library Health rows, and a large archive is unpacked outside this
+    process.
+    """
+    import subprocess
+    import sys
+
+    from core import problem_bulk
+    from core.problem_files import SOURCE_REBUILD, get_problem, has_problem
+    from helpers.library import is_critical_path
+
+    if not has_problem(path):
+        return problem_bulk.FAILED, "No longer listed"
+    if not os.path.isfile(path) or not path.lower().endswith(_REBUILD_EXTENSIONS):
+        return problem_bulk.FAILED, "Rebuild does not apply to this entry"
+    if is_critical_path(path):
+        return problem_bulk.FAILED, "That path is protected"
+
+    done = subprocess.run(
+        [sys.executable, "-u", "-m", "cbz_ops.single_file", path],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    remaining = get_problem(path, source)
+    if done.returncode == 0 and remaining is None:
+        return problem_bulk.OK, None
+    if done.returncode != 0:
+        # A failed rebuild records its own row; that message is the news.
+        failure = get_problem(path, SOURCE_REBUILD) or remaining or {}
+        return problem_bulk.UNCHANGED, failure.get("error_message") or "Rebuild failed"
+    return problem_bulk.UNCHANGED, "Rebuilt, but the entry is still listed"
 
 
 @problem_files_bp.route("/api/problem-files/dismiss", methods=["POST"])
@@ -273,13 +321,201 @@ def api_remove():
     return jsonify({"success": True, "removed": removed})
 
 
+# What a selection can do. These three are database writes and finish inside
+# the request; core.problem_bulk.BACKGROUND_ACTIONS (Re-check, Refresh, Delete)
+# read or move files and run on a thread the page follows.
+BULK_ACTIONS = ("dismiss", "undismiss", "remove")
+# The page lists at most 1000 rows, so a selection cannot be larger.
+BULK_MAX_ITEMS = 1000
+
+
+@problem_files_bp.route("/api/problem-files/bulk", methods=["POST"])
+def api_bulk():
+    """Apply one action to every selected entry.
+
+    Body: ``{"action": ..., "items": [{"path": ..., "source": ...}, ...]}``.
+    Dismiss, Restore and Remove answer with ``changed``. Re-check, Refresh
+    (series.json), Rebuild, Salvage rebuild and Delete answer with ``started``
+    and an ``op_id``: the work
+    is off-request, and the page follows ``/api/problem-files/bulk/status``.
+    """
+    from core.problem_bulk import BACKGROUND_ACTIONS
+    from core.problem_files import KNOWN_SOURCES, apply_bulk
+
+    data = request.get_json(silent=True) or {}
+    action = data.get("action")
+    if action not in BULK_ACTIONS and action not in BACKGROUND_ACTIONS:
+        return jsonify({"success": False, "error": "Unknown action"}), 400
+
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return jsonify({"success": False, "error": "Nothing selected"}), 400
+    if len(items) > BULK_MAX_ITEMS:
+        return jsonify({"success": False, "error": "Too many entries selected"}), 400
+
+    pairs = []
+    for item in items:
+        path = item.get("path") if isinstance(item, dict) else None
+        source = item.get("source") if isinstance(item, dict) else None
+        if not path or not isinstance(path, str) or source not in KNOWN_SOURCES:
+            return jsonify({"success": False, "error": "Invalid entry in selection"}), 400
+        pairs.append((path, source))
+
+    if action in BACKGROUND_ACTIONS:
+        return _start_background(action, pairs, data)
+
+    changed = apply_bulk(action, pairs)
+    if changed is None:
+        return jsonify({"success": False, "error": "Could not update the selected entries"}), 500
+    return jsonify({"success": True, "changed": changed, "requested": len(pairs)})
+
+
+def _start_background(action, pairs, data):
+    """Start a Re-check / Refresh / Rebuild / Salvage / Delete run over a selection, off-request.
+
+    One run at a time (``core.problem_bulk.claim``). A series.json refresh also
+    takes the series.json ``_scan_lock``, which the scan and "Refresh all"
+    hold: all three rewrite the same rows.
+    """
+    from core import problem_bulk
+    from core.app_state import complete_operation, operation_keepalive, register_operation
+    from core.problem_files import SOURCE_SERIES_JSON
+
+    holds_scan_lock = False
+    if action == problem_bulk.ACTION_REFRESH_SERIES_JSON:
+        from core.series_json_builder import PROVIDER_CHOICES
+
+        provider = (data.get("provider") or "auto").lower()
+        if provider not in PROVIDER_CHOICES:
+            return jsonify({"success": False, "error": "Unknown provider"}), 400
+        if any(source != SOURCE_SERIES_JSON for _path, source in pairs):
+            return jsonify({"success": False,
+                            "error": "Refresh applies to series.json entries only"}), 400
+        step = problem_bulk.series_json_step(provider)
+        label = "Refreshing selected series.json files"
+    elif action == problem_bulk.ACTION_DELETE:
+        def step(path, _source):
+            payload, _status = _delete_listed(path)
+            if payload.get("success"):
+                return problem_bulk.OK, None
+            return problem_bulk.FAILED, payload.get("error") or "Delete failed"
+
+        label = "Deleting selected Library Health entries"
+    elif action == problem_bulk.ACTION_REBUILD:
+        step = _rebuild_listed
+        label = "Rebuilding selected Library Health entries"
+    elif action == problem_bulk.ACTION_SALVAGE:
+        def step(path, source):
+            payload, _status = _salvage_listed(path, source)
+            if not payload.get("success"):
+                return problem_bulk.FAILED, payload.get("error") or "Salvage rebuild failed"
+            if payload.get("fixed"):
+                return problem_bulk.OK, None
+            return problem_bulk.UNCHANGED, payload.get("message") or "The file was left as it was"
+
+        label = "Salvaging selected Library Health entries"
+    else:
+        step = problem_bulk.retry_step
+        label = "Re-checking selected Library Health entries"
+
+    if action in (problem_bulk.ACTION_DELETE, problem_bulk.ACTION_REBUILD,
+                  problem_bulk.ACTION_SALVAGE):
+        # Each works on the file and clears every entry for it, so a file
+        # listed under two sources is done once.
+        seen = set()
+        pairs = [p for p in pairs if not (p[0] in seen or seen.add(p[0]))]
+
+    busy = jsonify({"success": False,
+                    "error": "Another selection is still being processed"}), 409
+    if action == problem_bulk.ACTION_REFRESH_SERIES_JSON:
+        if not _scan_lock.acquire(blocking=False):
+            return jsonify({"success": False,
+                            "error": "A series.json scan or refresh is already running"}), 409
+        holds_scan_lock = True
+    if not problem_bulk.claim(action, len(pairs)):
+        if holds_scan_lock:
+            _scan_lock.release()
+        return busy
+
+    try:
+        op_id = register_operation("problem_files_bulk", label, total=len(pairs))
+    except Exception:
+        problem_bulk.release()
+        if holds_scan_lock:
+            _scan_lock.release()
+        raise
+    problem_bulk.set_op(op_id)
+
+    # helpers/trash.py and the provider lookups read current_app, and a bare
+    # thread has no application context (see api_refresh_series_json_all).
+    app = current_app._get_current_object()
+
+    def _run():
+        failed = False
+        try:
+            with app.app_context(), operation_keepalive(op_id):
+                result = problem_bulk.run(action, pairs, step, op_id)
+            failed = bool(result.get("error"))
+        except Exception as e:  # run() swallows; belt and braces
+            failed = True
+            app_logger.error(f"Library Health selection run crashed: {e}")
+        finally:
+            complete_operation(op_id, error=failed)
+            problem_bulk.release()
+            if holds_scan_lock:
+                _scan_lock.release()
+
+    threading.Thread(target=_run, daemon=True, name="problem-files-bulk").start()
+    return jsonify({"success": True, "started": True, "op_id": op_id, "total": len(pairs)})
+
+
+@problem_files_bp.route("/api/problem-files/bulk/status", methods=["GET"])
+def api_bulk_status():
+    """The running selection run, if any, and the last one's report."""
+    from core import problem_bulk
+
+    return jsonify({"success": True, **problem_bulk.status()})
+
+
+@problem_files_bp.route("/api/problem-files/bulk/stop", methods=["POST"])
+def api_bulk_stop():
+    """End the running selection run after the row it is on."""
+    from core import problem_bulk
+
+    if not problem_bulk.request_stop():
+        return jsonify({"success": False, "error": "Nothing is running"}), 409
+    return jsonify({"success": True})
+
+
+@problem_files_bp.route("/api/problem-files/bulk/ack", methods=["POST"])
+def api_bulk_ack():
+    """Dismiss the last selection run's report from the page."""
+    from core import problem_bulk
+
+    problem_bulk.acknowledge()
+    return jsonify({"success": True})
+
+
 @problem_files_bp.route("/api/problem-files/delete", methods=["POST"])
 def api_delete():
-    """Send the file to trash and drop all of its entries.
+    """Send the file to trash and drop all of its entries."""
+    path, _source, error = _path_and_source(require_source=False)
+    if error:
+        return error
+    payload, status = _delete_listed(path)
+    return jsonify(payload), status
+
+
+def _delete_listed(path):
+    """Trash one listed path. Returns ``(payload, http_status)``.
+
+    The whole of Delete, for the row's own button and for a selection
+    (``_start_background``) alike, so the two cannot apply different guards.
 
     Reuses the same primitives as the File Manager rather than re-implementing
     them: ``is_critical_path`` guards the target, ``move_to_trash`` handles the
-    size-capped trash and its restore manifest.
+    size-capped trash and its restore manifest. Needs an application context
+    (``helpers/trash.py`` reads ``current_app``).
     """
     from helpers.library import is_critical_path
     from helpers.trash import move_to_trash
@@ -288,30 +524,26 @@ def api_delete():
         clear_problem, clear_problems_under, get_problem, has_problem,
     )
 
-    path, _source, error = _path_and_source(require_source=False)
-    if error:
-        return error
-
     # A series.json row is a sidecar, not a comic: trashing it would not fix
     # anything and Refresh rewrites it. Refuse by path as well as by source,
     # since the client may omit the source here.
     if os.path.basename(path) == "series.json":
-        return jsonify({"success": False, "error": "Use Refresh for series.json"}), 400
+        return {"success": False, "error": "Use Refresh for series.json"}, 400
 
     # Only ever delete something this page is actually listing. is_critical_path
     # guards WATCH/TARGET/trash but not /config or /cache, and this endpoint
     # otherwise takes an arbitrary path.
     if not has_problem(path):
-        return jsonify({"success": False, "error": "Not a listed problem file"}), 404
+        return {"success": False, "error": "Not a listed problem file"}, 404
 
     if not os.path.exists(path):
         # Nothing to delete, but the stale entry is still worth clearing.
         clear_problem(path)
-        return jsonify({"success": True, "trashed": False, "missing": True})
+        return {"success": True, "trashed": False, "missing": True}, 200
 
     if is_critical_path(path):
         app_logger.error(f"Refused to delete critical path from Library Health: {path}")
-        return jsonify({"success": False, "error": "That path is protected"}), 403
+        return {"success": False, "error": "That path is protected"}, 403
 
     # This page lists two kinds of directory. A release folder in WATCH that
     # the monitor could not unwrap is deleted as it is: its archive parts are
@@ -327,17 +559,16 @@ def api_delete():
         from core.library_health import inspect_folder
 
         if get_problem(path, SOURCE_EMPTY_FOLDER) is None:
-            return jsonify({"success": False, "error": "Not a listed empty folder"}), 404
+            return {"success": False, "error": "Not a listed empty folder"}, 404
         if inspect_folder(path) is None:
             clear_problem(path, SOURCE_EMPTY_FOLDER)
-            return jsonify({"success": False,
-                            "error": "That folder is no longer empty"}), 409
+            return {"success": False, "error": "That folder is no longer empty"}, 409
 
     try:
         result = move_to_trash(path)
     except Exception as e:
         app_logger.error(f"Error deleting problem file {path}: {e}")
-        return jsonify({"success": False, "error": str(e)}), 500
+        return {"success": False, "error": str(e)}, 500
 
     try:
         from app import update_index_on_delete
@@ -349,7 +580,7 @@ def api_delete():
     clear_problem(path)
     if is_folder:
         clear_problems_under(path)
-    return jsonify({"success": True, "trashed": result.get("trashed", False)})
+    return {"success": True, "trashed": result.get("trashed", False)}, 200
 
 
 # ---------------------------------------------------------------------------

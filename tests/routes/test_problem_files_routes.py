@@ -5,7 +5,7 @@ everything inside its views, so the symbols are patched at their real home
 (`core.problem_files.*`), not on the blueprint.
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -273,6 +273,262 @@ class TestRemove:
         assert resp.status_code == 200
         assert resp.get_json()["removed"] == 2
         mock_clear.assert_called_once_with("/data/x.cbz", None)
+
+
+class TestBulk:
+    """One request for a whole selection: the database-only actions."""
+
+    ITEMS = [
+        {"path": "/data/a.cbz", "source": "thumbnail"},
+        {"path": "/data/b/series.json", "source": "series-json"},
+    ]
+
+    @pytest.mark.parametrize("action", ["dismiss", "undismiss", "remove"])
+    @patch("core.problem_files.apply_bulk", return_value=2)
+    def test_applies_the_action_to_every_pair(self, mock_bulk, action, client):
+        resp = client.post("/api/problem-files/bulk",
+                           json={"action": action, "items": self.ITEMS})
+        assert resp.status_code == 200
+        assert resp.get_json() == {"success": True, "changed": 2, "requested": 2}
+        mock_bulk.assert_called_once_with(
+            action, [("/data/a.cbz", "thumbnail"), ("/data/b/series.json", "series-json")]
+        )
+
+    @pytest.mark.parametrize("action", ["sources", "edit", "", None])
+    @patch("core.problem_files.apply_bulk")
+    def test_an_unknown_action_is_refused(self, mock_bulk, action, client):
+        resp = client.post("/api/problem-files/bulk",
+                           json={"action": action, "items": self.ITEMS})
+        assert resp.status_code == 400
+        mock_bulk.assert_not_called()
+
+    @pytest.mark.parametrize("items", [
+        None,
+        [],
+        "nope",
+        [{"path": "/data/a.cbz"}],
+        [{"path": "/data/a.cbz", "source": "made-up"}],
+        [{"path": "", "source": "thumbnail"}],
+        ["/data/a.cbz"],
+    ])
+    @patch("core.problem_files.apply_bulk")
+    def test_a_bad_selection_changes_nothing(self, mock_bulk, items, client):
+        resp = client.post("/api/problem-files/bulk",
+                           json={"action": "dismiss", "items": items})
+        assert resp.status_code == 400
+        mock_bulk.assert_not_called()
+
+    @patch("core.problem_files.apply_bulk")
+    def test_an_oversized_selection_is_refused(self, mock_bulk, client):
+        from routes.problem_files import BULK_MAX_ITEMS
+
+        items = [{"path": f"/data/{i}.cbz", "source": "thumbnail"}
+                 for i in range(BULK_MAX_ITEMS + 1)]
+        resp = client.post("/api/problem-files/bulk",
+                           json={"action": "remove", "items": items})
+        assert resp.status_code == 400
+        mock_bulk.assert_not_called()
+
+    @patch("core.problem_files.apply_bulk", return_value=None)
+    def test_a_failed_write_is_a_500(self, _bulk, client):
+        resp = client.post("/api/problem-files/bulk",
+                           json={"action": "dismiss", "items": self.ITEMS})
+        assert resp.status_code == 500
+        assert resp.get_json()["success"] is False
+
+
+class TestBulkBackground:
+    """Re-check, Refresh and Delete of a selection run on the server.
+
+    The request only starts the run: the page may be reloaded or closed, so
+    nothing may depend on it. ``core.problem_bulk`` is exercised for real here
+    (it is in-memory state), with the per-row work patched.
+    """
+
+    @pytest.fixture(autouse=True)
+    def clean_state(self):
+        from core import problem_bulk
+
+        problem_bulk.release()
+        problem_bulk.acknowledge()
+        yield
+        problem_bulk.release()
+        problem_bulk.acknowledge()
+
+    def _wait(self, client):
+        import time
+
+        for _ in range(200):
+            data = client.get("/api/problem-files/bulk/status").get_json()
+            if data["running"] is None and data["result"] is not None:
+                return data["result"]
+            time.sleep(0.02)
+        raise AssertionError("the run never finished")
+
+    @patch("core.problem_files.get_problem")
+    @patch("core.problem_files.retry_problem")
+    def test_recheck_runs_off_request_and_reports(self, retry, get_problem, client):
+        fixed = set()
+
+        def _retry(path, source):
+            if path == "/data/a.cbz":
+                fixed.add(path)
+                return True, "Thumbnail rebuilt"
+            return False, "Still failing"
+
+        retry.side_effect = _retry
+        get_problem.side_effect = lambda p, s: None if p in fixed else {"path": p}
+
+        resp = client.post("/api/problem-files/bulk", json={"action": "retry", "items": [
+            {"path": "/data/a.cbz", "source": "thumbnail"},
+            {"path": "/data/b.cbz", "source": "thumbnail"},
+        ]})
+        body = resp.get_json()
+        assert resp.status_code == 200
+        assert body["started"] is True and body["op_id"] and body["total"] == 2
+
+        result = self._wait(client)
+        assert result["action"] == "retry"
+        assert (result["total"], result["done"], result["ok"]) == (2, 2, 1)
+        assert result["unchanged"] == [
+            {"path": "/data/b.cbz", "source": "thumbnail", "reason": "Still failing"}
+        ]
+        assert result["failed"] == []
+
+    @patch("routes.problem_files._delete_listed")
+    def test_delete_is_one_deletion_per_path(self, delete, client):
+        delete.side_effect = lambda path: (
+            ({"success": True, "trashed": True}, 200) if path == "/data/a.cbz"
+            else ({"success": False, "error": "That path is protected"}, 403)
+        )
+        resp = client.post("/api/problem-files/bulk", json={"action": "delete", "items": [
+            {"path": "/data/a.cbz", "source": "thumbnail"},
+            {"path": "/data/a.cbz", "source": "integrity"},
+            {"path": "/data/b.cbz", "source": "integrity"},
+        ]})
+        assert resp.get_json()["total"] == 2
+        result = self._wait(client)
+        assert [c.args[0] for c in delete.call_args_list] == ["/data/a.cbz", "/data/b.cbz"]
+        assert result["ok"] == 1
+        assert result["failed"] == [
+            {"path": "/data/b.cbz", "source": "integrity", "reason": "That path is protected"}
+        ]
+
+    @patch("routes.problem_files._rebuild_listed")
+    def test_rebuild_is_one_rebuild_per_file(self, rebuild, client):
+        from core import problem_bulk
+
+        rebuild.side_effect = lambda path, source: (
+            (problem_bulk.OK, None) if path == "/data/a.cbz"
+            else (problem_bulk.UNCHANGED, "Bad CRC")
+        )
+        resp = client.post("/api/problem-files/bulk", json={"action": "rebuild", "items": [
+            {"path": "/data/a.cbz", "source": "thumbnail"},
+            {"path": "/data/a.cbz", "source": "integrity"},
+            {"path": "/data/b.cbz", "source": "integrity"},
+        ]})
+        assert resp.get_json()["total"] == 2
+        result = self._wait(client)
+        assert [c.args[0] for c in rebuild.call_args_list] == ["/data/a.cbz", "/data/b.cbz"]
+        assert (result["action"], result["ok"]) == ("rebuild", 1)
+        assert result["unchanged"] == [
+            {"path": "/data/b.cbz", "source": "integrity", "reason": "Bad CRC"}
+        ]
+
+    @patch("routes.problem_files._salvage_listed")
+    def test_salvage_reports_what_was_left_alone(self, salvage, client):
+        salvage.side_effect = lambda path, source: {
+            "/data/a.cbz": ({"success": True, "fixed": True, "message": "ok"}, 200),
+            "/data/b.cbz": ({"success": True, "fixed": False,
+                             "message": "Page 3 does not decode"}, 200),
+            "/data/c.cbr": ({"success": False,
+                             "error": "Only a CBZ archive can be salvaged"}, 400),
+        }[path]
+        client.post("/api/problem-files/bulk", json={"action": "salvage", "items": [
+            {"path": p, "source": "integrity"}
+            for p in ("/data/a.cbz", "/data/b.cbz", "/data/c.cbr")
+        ]})
+        result = self._wait(client)
+        assert result["ok"] == 1
+        assert [f["reason"] for f in result["unchanged"]] == ["Page 3 does not decode"]
+        assert [f["reason"] for f in result["failed"]] == ["Only a CBZ archive can be salvaged"]
+
+    @patch("core.problem_files.get_problem", return_value={"path": "x"})
+    @patch("core.series_json_check.refresh_one")
+    def test_refresh_series_json(self, refresh_one, _get, client):
+        refresh_one.side_effect = lambda path, provider="auto": (
+            None if "Good" in path else "description is blank"
+        )
+        resp = client.post("/api/problem-files/bulk", json={"action": "refresh-sj", "items": [
+            {"path": "/data/Good/series.json", "source": "series-json"},
+            {"path": "/data/Bad/series.json", "source": "series-json"},
+        ]})
+        assert resp.status_code == 200
+        result = self._wait(client)
+        assert result["ok"] == 1
+        assert result["unchanged"][0]["reason"] == "description is blank"
+        # The series.json claim it shares with the scan is given back.
+        from core.series_json_check import _scan_lock
+
+        assert _scan_lock.acquire(blocking=False)
+        _scan_lock.release()
+
+    def test_refresh_is_for_series_json_rows_only(self, client):
+        resp = client.post("/api/problem-files/bulk", json={"action": "refresh-sj", "items": [
+            {"path": "/data/a.cbz", "source": "thumbnail"},
+        ]})
+        assert resp.status_code == 400
+        assert client.get("/api/problem-files/bulk/status").get_json()["running"] is None
+
+    def test_refresh_waits_for_a_series_json_scan(self, client):
+        from core import problem_bulk
+        from core.series_json_check import _scan_lock
+
+        assert _scan_lock.acquire(blocking=False)
+        try:
+            resp = client.post("/api/problem-files/bulk", json={"action": "refresh-sj", "items": [
+                {"path": "/data/x/series.json", "source": "series-json"},
+            ]})
+        finally:
+            _scan_lock.release()
+        assert resp.status_code == 409
+        assert problem_bulk.status()["running"] is None
+
+    def test_one_run_at_a_time(self, client):
+        from core import problem_bulk
+
+        assert problem_bulk.claim("retry", 3)
+        resp = client.post("/api/problem-files/bulk", json={"action": "delete", "items": [
+            {"path": "/data/a.cbz", "source": "thumbnail"},
+        ]})
+        assert resp.status_code == 409
+        running = client.get("/api/problem-files/bulk/status").get_json()["running"]
+        assert running["action"] == "retry" and running["total"] == 3
+
+    def test_stop_and_ack(self, client):
+        from core import problem_bulk
+
+        assert client.post("/api/problem-files/bulk/stop").status_code == 409
+        problem_bulk.claim("retry", 3)
+        assert client.post("/api/problem-files/bulk/stop").status_code == 200
+        assert client.get("/api/problem-files/bulk/status").get_json()["running"]["stopping"] is True
+
+        problem_bulk.release()
+        problem_bulk.run("retry", [("/data/a.cbz", "thumbnail")],
+                         lambda p, s: (problem_bulk.OK, None))
+        assert client.get("/api/problem-files/bulk/status").get_json()["result"]["ok"] == 1
+        assert client.post("/api/problem-files/bulk/ack").status_code == 200
+        assert client.get("/api/problem-files/bulk/status").get_json()["result"] is None
+
+
+class TestSelectionUi:
+    """The page ships the select-all box, the bar and the run banner."""
+
+    def test_page_has_the_selection_controls(self, client):
+        html = client.get("/library-health").get_data(as_text=True)
+        for marker in ('id="pf-select-all"', 'id="pf-bulk-bar"',
+                       'id="pf-bulk-actions"', 'id="pf-bulk-run"'):
+            assert marker in html
 
 
 class TestDelete:
@@ -755,3 +1011,47 @@ class TestListCost:
                  if "Matched " in r.getMessage() or "pattern matched" in r.getMessage()
                  or " matched: " in r.getMessage()]
         assert noisy == []
+
+
+class TestRebuildListed:
+    """One file of a selection's Rebuild: the row's own subprocess, judged by the row."""
+
+    def _run(self, tmp_path, returncode, rows, name="a.cbz", listed=True):
+        from core import problem_files
+        from routes.problem_files import _rebuild_listed
+
+        f = tmp_path / name
+        f.write_bytes(b"x")
+        done = MagicMock(returncode=returncode)
+        with patch("core.problem_files.has_problem", return_value=listed), \
+             patch("helpers.library.is_critical_path", return_value=False), \
+             patch("core.problem_files.get_problem",
+                   side_effect=lambda p, s: rows.get(s)), \
+             patch("subprocess.run", return_value=done) as run:
+            return _rebuild_listed(str(f), problem_files.SOURCE_INTEGRITY), run, str(f)
+
+    def test_a_cleared_row_is_fixed(self, tmp_path):
+        (outcome, reason), run, path = self._run(tmp_path, 0, {})
+        assert (outcome, reason) == ("ok", None)
+        assert run.call_args.args[0][-3:] == ["-m", "cbz_ops.single_file", path]
+
+    def test_a_failed_rebuild_reports_its_own_message(self, tmp_path):
+        from core import problem_files
+
+        rows = {problem_files.SOURCE_INTEGRITY: {"error_message": "old"},
+                problem_files.SOURCE_REBUILD: {"error_message": "Bad CRC on page 4"}}
+        (outcome, reason), _run, _p = self._run(tmp_path, 1, rows)
+        assert (outcome, reason) == ("unchanged", "Bad CRC on page 4")
+
+    def test_a_row_that_stays_is_not_fixed(self, tmp_path):
+        from core import problem_files
+
+        rows = {problem_files.SOURCE_INTEGRITY: {"error_message": "old"}}
+        (outcome, _reason), _run, _p = self._run(tmp_path, 0, rows)
+        assert outcome == "unchanged"
+
+    def test_nothing_runs_for_an_unlisted_or_unsuitable_path(self, tmp_path):
+        (outcome, _r), run, _p = self._run(tmp_path, 0, {}, listed=False)
+        assert outcome == "failed" and not run.called
+        (outcome, _r), run, _p = self._run(tmp_path, 0, {}, name="series.json")
+        assert outcome == "failed" and not run.called

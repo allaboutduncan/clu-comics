@@ -15,6 +15,7 @@ from core.problem_files import (
     SOURCE_CONVERT,
     SOURCE_REBUILD,
     SOURCE_THUMBNAIL,
+    apply_bulk,
     clear_problem,
     count_problems,
     get_problem,
@@ -429,3 +430,35 @@ class TestSeriesJsonScan:
         ok, _msg = retry_problem(comic, SOURCE_SERIES_JSON)
         assert ok is False
         assert get_problem(comic, SOURCE_SERIES_JSON) is None
+
+
+class TestApplyBulk:
+    """A selection is applied in one transaction, pair by pair."""
+
+    @pytest.fixture
+    def rows(self, store, comic):
+        record_problem(comic, SOURCE_THUMBNAIL, error_class="BadZipFile", error_message="x")
+        record_problem(comic, SOURCE_REBUILD, error_class="BadZipFile", error_message="x")
+        return comic
+
+    def test_dismiss_and_restore(self, rows):
+        pairs = [(rows, SOURCE_THUMBNAIL), (rows, SOURCE_REBUILD)]
+        assert apply_bulk("dismiss", pairs) == 2
+        assert list_problems() == []
+        assert apply_bulk("undismiss", pairs) == 2
+        assert len(list_problems()) == 2
+
+    def test_remove_takes_only_the_selected_source(self, rows):
+        # The key is (path, source): removing one must leave the other.
+        assert apply_bulk("remove", [(rows, SOURCE_THUMBNAIL)]) == 1
+        assert get_problem(rows, SOURCE_THUMBNAIL) is None
+        assert get_problem(rows, SOURCE_REBUILD) is not None
+
+    def test_a_pair_that_is_not_listed_is_not_counted(self, rows):
+        assert apply_bulk("dismiss", [(rows, SOURCE_THUMBNAIL),
+                                      ("/nowhere/x.cbz", SOURCE_THUMBNAIL)]) == 1
+
+    def test_a_failed_write_reports_none_and_changes_nothing(self, rows):
+        with patch("core.database.get_db_connection", return_value=None):
+            assert apply_bulk("remove", [(rows, SOURCE_THUMBNAIL)]) is None
+        assert get_problem(rows, SOURCE_THUMBNAIL) is not None

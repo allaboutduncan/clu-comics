@@ -45,7 +45,49 @@ with an inset box-shadow, so the highlight overrides that, not background. #}
     gap: 0.25rem;
   }
 
+  /* Selection bar (fixed bottom; the same pattern as .files-bulk-action-bar).
+     Its colours come from "text-white bg-info" on the element, so every theme
+     paints it with its own info fill. */
+  .pf-bulk-action-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 1050;
+    padding: 12px 0;
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.3);
+    animation: pfSlideUpBar 0.2s ease-out;
+  }
+
+  @keyframes pfSlideUpBar {
+    from {
+      transform: translateY(100%);
+      opacity: 0;
+    }
+
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  /* Keep the last rows and "Show more" reachable while the bar covers them. */
+  body.pf-bulkbar-open {
+    padding-bottom: 80px;
+  }
+
+  #pf-tbody .pf-select,
+  #pf-select-all {
+    cursor: pointer;
+    width: 1.1em;
+    height: 1.1em;
+  }
+
   @media (prefers-reduced-motion: reduce) {
+
+    .pf-bulk-action-bar {
+      animation: none;
+    }
 
     #pf-tbody tr>td,
     #pf-tbody tr.pf-fixed>td,
@@ -177,6 +219,10 @@ with an inset box-shadow, so the highlight overrides that, not background. #}
        the point, which folders still need attention and why. -->
   <div id="pf-sj-result"></div>
 
+  <!-- A Re-check / Refresh / Delete of a selection. It runs on the server; this
+       shows its progress, then its report until dismissed, across reloads. -->
+  <div id="pf-bulk-run"></div>
+
   {# The list toolbar (partials/filters.html): after the health card, which is
      a feature panel, and directly above the table it filters. #}
   {% call toolbar('Filter problem files') %}
@@ -212,6 +258,10 @@ with an inset box-shadow, so the highlight overrides that, not background. #}
     <table class="table table-hover align-middle">
       <thead>
         <tr>
+          <th scope="col" class="ps-3" style="width: 40px;">
+            <input type="checkbox" class="form-check-input" id="pf-select-all"
+              title="Select every listed entry" aria-label="Select every listed entry" disabled>
+          </th>
           <th style="width: 28%;">File</th>
           <th style="width: 1%;" class="text-nowrap">Source</th>
           <th>What went wrong</th>
@@ -221,7 +271,7 @@ with an inset box-shadow, so the highlight overrides that, not background. #}
       </thead>
       <tbody id="pf-tbody">
         <tr>
-          <td colspan="5" class="text-center text-muted py-4">Loading&hellip;</td>
+          <td colspan="6" class="text-center text-muted py-4">Loading&hellip;</td>
         </tr>
       </tbody>
     </table>
@@ -230,6 +280,24 @@ with an inset box-shadow, so the highlight overrides that, not background. #}
     <button type="button" class="btn btn-outline-secondary d-none" id="pf-more">Show more</button>
   </div>
 
+</div>
+
+{# Selection bar. Its buttons are drawn by problem_files.js (updateBulkBar)
+   from the selected rows' own actions, so a selection of one source gets that
+   source's actions, labels and emphasis (series.json: Refresh, Re-check,
+   Dismiss, Remove), and a mixed one gets what its rows have in common by name.
+   Each badge is how many selected rows the button reaches. Rebuild, Salvage,
+   Search and Edit stay per row, since each needs its own dialog. #}
+<div id="pf-bulk-bar" class="pf-bulk-action-bar text-white bg-info" style="display: none;">
+  <div class="container-lg d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <div class="d-flex align-items-center gap-3">
+      <span class="text-white fw-bold" id="pf-bulk-count" role="status" aria-live="polite">0 entries selected</span>
+      <button type="button" class="btn btn-sm btn-light" id="pf-bulk-clear">
+        <i class="bi bi-x-lg me-1" aria-hidden="true"></i>Clear
+      </button>
+    </div>
+    <div class="d-flex flex-wrap gap-2" id="pf-bulk-actions"></div>
+  </div>
 </div>
 
 <!-- Rebuild confirmation. Carries the honest warning: rebuild repairs a
