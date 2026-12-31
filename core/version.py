@@ -2,7 +2,7 @@
 Version information for Comic Library Utilities (CLU)
 """
 
-__version__ = "7.6"
+__version__ = "7.7"
 
 # How CLU identifies itself on every outbound request: indexers, download
 # clients, media servers, GitHub, and the metadata providers. Never let a
