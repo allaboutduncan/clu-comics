@@ -98,7 +98,12 @@ class TestComicVineAutoTagger:
     def _run(self, folder, metadata):
         from models import comicvine
 
+        # The folder's cvinfo has no publisher or year, so the tagger asks for
+        # the volume. Unpatched that is a real request with the key "key": a
+        # 401, which latches the ComicVine lockout for every later test.
+        no_details = {"publisher_name": None, "start_year": None}
         with patch.object(comicvine, "get_metadata_by_volume_id", return_value=metadata), \
+                patch.object(comicvine, "get_volume_details", return_value=no_details), \
                 patch.object(comicvine, "add_comicinfo_to_archive", return_value=True) as add, \
                 patch.object(comicvine, "rename_comic_from_metadata",
                              side_effect=lambda p, m: (p, False)), \
