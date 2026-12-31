@@ -149,3 +149,45 @@ def test_an_item_without_a_range_key_keeps_no_ranges(func_node):
         "an item without a range key (a reading-list entry with no volume "
         f"year) reads or records ranges: {unguarded}"
     )
+
+
+# ---------------------------------------------------------------------------
+# The hold on a queued pack (pack_queue_log)
+# ---------------------------------------------------------------------------
+
+
+def _calls(node, name):
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call)
+            and getattr(n.func, "id", None) == name]
+
+
+def test_only_a_pack_that_was_queued_is_held(func_node):
+    """Marked beside the queue put, and only for a pack: a single issue has its
+    own stamp."""
+    (mark,) = _calls(func_node, "mark_pack_queued")
+    guards = [n for n in ast.walk(func_node) if isinstance(n, ast.If)
+              and any(mark is c for s in n.body for c in ast.walk(s))]
+    assert "is_pack_download(part, tier)" in [ast.unparse(g.test) for g in guards]
+    loops = [n for n in ast.walk(func_node) if isinstance(n, ast.For)
+             and ast.unparse(n.iter) == "downloads"
+             and any(mark is c for c in ast.walk(n))]
+    assert any("download_queue.put(" in ast.unparse(loop) for loop in loops)
+
+
+def test_a_scoped_run_ignores_the_hold(func_node):
+    (assign,) = [n for n in ast.walk(func_node) if isinstance(n, ast.Assign)
+                 and ast.unparse(n.targets[0]) == "held_packs"]
+    assert ast.unparse(assign.value) == (
+        "get_recently_queued_packs(QUEUE_COOLDOWN_DAYS) "
+        "if only_series_id is None else set()")
+
+
+def test_a_held_pack_gives_way_to_the_next_fallback_and_is_not_queued(func_node):
+    breaks = [n for n in ast.walk(func_node) if isinstance(n, ast.If)
+              and any(isinstance(s, ast.Break) for s in n.body)
+              and "pack_held" in ast.unparse(n.test)]
+    assert [ast.unparse(n.test) for n in breaks] == [
+        "downloads and (not pack_skipped) and (not pack_held)"]
+    (gate,) = [n for n in ast.walk(func_node) if isinstance(n, ast.If)
+               and ast.unparse(n.test) == "pack_held"]
+    assert not any("download_queue.put(" in ast.unparse(s) for s in gate.body)

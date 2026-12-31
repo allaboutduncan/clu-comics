@@ -396,3 +396,94 @@ def test_range_parts_retry_when_an_unsupported_split_part_becomes_available():
             (part,) = gc.select_parts_for_issue(parts, str(n), "Supergirl")
             assert part["links"]["pixeldrain"] == f"https://example.invalid/{n}"
         assert scraper.get.call_count == 3
+
+
+# ---------------------------------------------------------------------------
+# With Download Packs off, a held page is added only for a part that is not a pack
+# ---------------------------------------------------------------------------
+
+
+def _search_packs_off(page_html):
+    page = MagicMock(status_code=200, text=page_html, headers={})
+    with patch.object(gc, "lookup_series_urls", return_value=[_sitemap_entry()]), \
+            patch.object(gc, "search_scrape_index", return_value=[]), \
+            patch.object(gc, "index_live_results"), \
+            patch.object(gc, "scraper") as scraper, \
+            patch.object(gc.time, "sleep"), \
+            patch.object(gc, "search_getcomics",
+                         side_effect=lambda q, max_pages=1: gc.SearchResults()):
+        scraper.get.return_value = page
+        return gc.search_getcomics_for_issue(
+            series_name="Supergirl", issue_num="20", series_volume=4,
+            series_year=1996, series_aliases=[], include_unresolved_packs=False)
+
+
+def _split_html(*labels):
+    items = "".join(
+        f'<li>{label} (20 MB) : <strong><a title="PIXELDRAIN" '
+        f'href="https://example.invalid/{i}">PIXELDRAIN</a></strong></li>'
+        for i, label in enumerate(labels))
+    return (f"<html><head><title>{PACK_TITLE} – GetComics</title></head>"
+            f"<body><article><ul>{items}</ul></article></body></html>")
+
+
+def test_packs_off_drops_an_unsplit_sitemap_pack():
+    """It could only be skipped, and would outrank a live post that has the
+    issue as a part of its own."""
+    assert list(_search_packs_off(_page(PACK_TITLE).text)) == []
+
+
+def test_packs_off_drops_a_split_page_whose_part_is_a_range():
+    assert list(_search_packs_off(
+        _split_html("Supergirl #1 – 40", "Supergirl #41 – 80"))) == []
+
+
+def test_packs_off_keeps_a_split_page_with_the_issue_as_its_own_part():
+    results = _search_packs_off(_split_html("Supergirl #19", "Supergirl #20"))
+    assert [r["link"] for r in results] == [PACK_PAGE]
+
+
+# ---------------------------------------------------------------------------
+# Ranking, the pack hold's key, and another volume's pack
+# ---------------------------------------------------------------------------
+
+
+def test_fallbacks_are_tried_best_first_and_a_tie_keeps_the_order():
+    ranked = gc.rank_fallbacks([("low", 5), ("a", 39), ("b", 39)])
+    assert ranked == [("a", 39), ("b", 39), ("low", 5)]
+
+
+def test_the_number_of_fallbacks_tried_is_bounded():
+    """Each one may cost a page fetch with retries."""
+    many = [(n, 39) for n in range(20)]
+    assert gc.rank_fallbacks(many) == many[:gc.MAX_FALLBACKS_TRIED]
+
+
+def test_a_pack_has_one_key_whichever_route_found_it():
+    part = {"label": None}
+    assert (gc.pack_queue_key({"link": PACK_PAGE}, part)
+            == gc.pack_queue_key({"link": PACK_PAGE + "#canonical"}, part))
+
+
+def test_the_parts_of_a_post_and_entries_of_a_page_have_their_own_keys():
+    keys = {gc.pack_queue_key({"link": link}, {"label": label})
+            for link in (PACK_PAGE, PACK_PAGE + "#entry")
+            for label in (None, "#1 – 15", "#16 – 30")}
+    assert len(keys) == 6
+
+
+@pytest.mark.parametrize("title,volume_year,decision", [
+    # Starts at #1 five years after the 2011 volume did: the next volume.
+    ("Batman #1 – 85 (2016-2020)", 2011, "REJECT"),
+    ("Batman #1 – 85 (2016-2020)", 2016, "FALLBACK"),
+    # One year's tolerance: cover date against store date.
+    ("Batman #1 – 85 (2016-2020)", 2015, "FALLBACK"),
+    # A later stretch of the same volume does start after it.
+    ("Batman #41 – 52 (2015-2016)", 2011, "FALLBACK"),
+    # No volume year known: nothing to judge by.
+    ("Batman #1 – 85 (2016-2020)", None, "FALLBACK"),
+])
+def test_a_pack_that_starts_a_later_volume_is_rejected(title, volume_year, decision):
+    scored = gc.score_getcomics_result(title, "Batman", "50", 2016,
+                                       volume_year=volume_year)
+    assert gc.accept_result(*scored) == decision

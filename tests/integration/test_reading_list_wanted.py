@@ -409,6 +409,44 @@ class TestRangeVolumeYear:
         assert self._items()[0]["range_volume_year"] == 1996
 
 
+class TestSeriesYear:
+    """``series_year`` is passed to the search and the scorer as the year the
+    volume began, so a CBL's <Year> (the issue's own) must not stand in for it."""
+
+    def _item(self, source=None, **entry):
+        from core.database import add_reading_list_entry
+        from core.wanted_reading_lists import build_reading_list_work_items
+
+        list_id = create_reading_list(name="List", source=source)
+        assert add_reading_list_entry(list_id, {"series": "Supergirl", **entry})
+        _track(list_id)
+        (item,) = build_reading_list_work_items(today="2026-01-01")
+        return item
+
+    def test_a_cbl_passes_its_volume_year_and_its_issue_year(self, db_connection):
+        item = self._item(issue_number="20", volume=1996, year=1998)
+        assert (item["series_year"], item["issue_year"]) == (1996, 1998)
+
+    def test_a_cbl_without_a_volume_year_passes_none(self, db_connection):
+        item = self._item(issue_number="20", volume=None, year=1998)
+        assert (item["series_year"], item["issue_year"]) == (None, 1998)
+
+    def test_a_metron_list_still_passes_its_start_year(self, db_connection):
+        item = self._item(source="metron://arc/34", issue_number="20",
+                          volume=4, year=1996, issue_year=1998)
+        assert (item["series_year"], item["issue_year"]) == (1996, 1998)
+
+    @pytest.mark.parametrize("volume", [1996, None])
+    def test_the_right_volumes_pack_is_accepted(self, db_connection, volume):
+        from models.getcomics import accept_result, score_getcomics_result
+
+        item = self._item(issue_number="20", volume=volume, year=1998)
+        scored = score_getcomics_result(
+            "Supergirl #1 – 80 (1996-2003)", "Supergirl", "20",
+            item["issue_year"], volume_year=item["series_year"])
+        assert accept_result(*scored) == "FALLBACK"
+
+
 class TestQueueCooldown:
     """Without this the sweep re-downloads the same issue every night."""
 

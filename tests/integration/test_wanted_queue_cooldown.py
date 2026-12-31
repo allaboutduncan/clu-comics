@@ -112,3 +112,41 @@ class TestReadFailuresFailOpen:
 
         monkeypatch.setattr(db, "get_db_connection", lambda *a, **k: None)
         assert db.get_wanted_queue_stamps(42) == {}
+
+
+class TestPackHold:
+    """A pack is held by itself, not by the issues it covers: a pack that never
+    lands was queued again each night for the next issue in its range, while
+    stamping those issues would hide single issues that could be found."""
+
+    KEY = "https://getcomics.org/dc/supergirl-1-80/|"
+
+    def test_a_queued_pack_is_held(self, db_connection):
+        from core.database import get_recently_queued_packs, mark_pack_queued
+
+        assert mark_pack_queued(self.KEY)
+        assert mark_pack_queued(self.KEY)
+        assert get_recently_queued_packs(7) == {self.KEY}
+
+    def test_the_hold_expires(self, db_connection):
+        from core.database import get_recently_queued_packs, mark_pack_queued
+
+        mark_pack_queued(self.KEY)
+        db_connection.execute(
+            "UPDATE pack_queue_log SET last_queued_at = datetime('now', '-8 days')")
+        db_connection.commit()
+        assert get_recently_queued_packs(7) == set()
+
+    def test_holding_a_pack_stamps_no_issue(self, db_connection):
+        from core.database import mark_pack_queued
+
+        mark_pack_queued(self.KEY)
+        assert db_connection.execute(
+            "SELECT COUNT(*) FROM wanted_queue_log").fetchone()[0] == 0
+
+    def test_an_unreadable_table_holds_nothing(self, db_connection, monkeypatch):
+        import core.database as db
+
+        monkeypatch.setattr(db, "get_db_connection", lambda *a, **k: None)
+        assert db.get_recently_queued_packs(7) == set()
+        assert db.mark_pack_queued(self.KEY) is False

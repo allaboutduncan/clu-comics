@@ -24,7 +24,8 @@ Two things this deliberately does NOT reuse:
   Metron importer writes a volume *number*; ComicVine writes NULL. Feeding a
   year to ``score_getcomics_result(series_volume=...)`` would fail the volume
   check against every result, so work items carry ``series_volume=None`` and
-  let ``series_year`` carry the year.
+  let ``series_year`` carry the year the volume began, when the row knows it
+  (:func:`range_volume_year`).
 """
 
 from datetime import date, datetime, timedelta
@@ -194,8 +195,9 @@ def get_reading_list_wanted_items(released_only=False, today=None):
 def range_volume_year(row):
     """The year this entry's volume began, or None when the row cannot say.
 
-    The GetComics sweep keys a reading-list entry's range skip by this year, so
-    a wrong one lets a pack for one volume hide an entry of another. ``year``
+    The GetComics sweep searches and scores with this year and keys a
+    reading-list entry's range skip by it, so a wrong one rejects the right
+    volume's pack or lets one volume's pack hide an entry of another. ``year``
     is that start year only in a list imported from Metron or ComicVine; in a
     CBL (uploaded or from GitHub) it is the issue's own year, and two volumes
     of one series overlap in the year one ends and the next begins. There only
@@ -264,6 +266,7 @@ def build_reading_list_work_items(existing=(), today=None,
         taken.add(key)
 
         series_name = row["series"]
+        volume_year = range_volume_year(row)
         items.append({
             "source": "reading_list",
             "entry_id": row["entry_id"],
@@ -272,10 +275,11 @@ def build_reading_list_work_items(existing=(), today=None,
             "series_name": series_name,
             "issue_num": str(row["issue_number"]).strip(),
             "issue_year": row["search_year"],
-            "series_year": row.get("year"),
+            # Not row["year"]: in a CBL that is the issue's own year.
+            "series_year": volume_year,
             # Not row["volume"] -- see the module docstring.
             "series_volume": None,
-            "range_volume_year": range_volume_year(row),
+            "range_volume_year": volume_year,
             "publisher_name": None,
             "series_aliases": _aliases(series_name),
             # No cover_date, so the proactive scrape-index refresh no-ops.

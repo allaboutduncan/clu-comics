@@ -439,3 +439,59 @@ def test_simulation_does_not_fetch_index_pack_parts_when_packs_are_off():
     assert asked and [r["issue"] for r in rows] == ["20", "40"]
     parts.assert_not_called()
     assert all(not r["best_accept"] and not r["best_fallback"] for r in rows)
+
+
+def _simulate_fallbacks(results, parts_by_link, packs=True):
+    """Simulate one issue whose search returns ``results`` as FALLBACKs."""
+    import routes.downloads as dl
+
+    scores = {r["title"]: r["score"] for r in results}
+    with patch("routes.downloads.get_all_mapped_series", return_value=[_series(1)]), \
+         patch("routes.downloads.get_issues_for_series",
+               return_value=[{"number": "11", "store_date": "2020-01-01"}]), \
+         patch("routes.downloads.get_manual_status_for_series", return_value={}), \
+         patch("routes.downloads.get_series_alias_list", return_value=[]), \
+         patch("routes.downloads.match_issues_to_collection", return_value={}), \
+         patch("routes.downloads.search_getcomics_for_issue", return_value=results), \
+         patch("routes.downloads.score_getcomics_result",
+               side_effect=lambda title, *a, **k: (scores[title], True, True)), \
+         patch("routes.downloads.get_result_parts",
+               side_effect=lambda r: parts_by_link[r["link"]]), \
+         patch("routes.downloads.get_setting", return_value="pixeldrain"), \
+         patch("core.config.is_download_packs_enabled", return_value=packs), \
+         patch("models.usenet.usenet_enabled_and_configured", return_value=False):
+        (row,) = dl._run_wanted_simulation(limit=1, target_series_id=None,
+                                           target_series_name=None)
+    return row
+
+
+DEAD = {"title": "Dead #1 – 80", "link": "http://x/dead", "score": 39}
+LIVE = {"title": "Live #1 – 80 + Annuals", "link": "http://x/live", "score": 20}
+NO_LINKS = [{"label": None, "links": {"pixeldrain": None}}]
+
+
+def test_simulation_tries_the_next_pack_when_the_best_has_no_links():
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": NO_LINKS,
+        "http://x/live": [{"label": None, "links": {"pixeldrain": "http://f"}}],
+    })
+    assert row["status"] == "match_found"
+    assert row["best_fallback"]["result"]["link"] == "http://x/live"
+
+
+def test_simulation_passes_over_a_pack_for_a_single_part_when_packs_are_off():
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": [{"label": None, "links": {"pixeldrain": "http://pack"}}],
+        "http://x/live": [{"label": "S #11", "links": {"pixeldrain": "http://11"}},
+                          {"label": "S #12", "links": {"pixeldrain": "http://12"}}],
+    }, packs=False)
+    assert row["status"] == "match_found"
+    assert row["best_fallback"]["result"]["link"] == "http://x/live"
+
+
+def test_simulation_reports_the_best_match_when_no_fallback_is_usable():
+    pack = [{"label": None, "links": {"pixeldrain": "http://pack"}}]
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": pack, "http://x/live": pack}, packs=False)
+    assert row["status"] == "pack_skipped"
+    assert row["skipped_pack"]["link"] == "http://x/dead"

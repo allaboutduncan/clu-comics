@@ -1324,6 +1324,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             update_last_getcomics_run,
             get_manual_status_for_series,
             get_wanted_queue_stamps,
+            get_recently_queued_packs,
+            mark_pack_queued,
         )
         # One cooldown serves both work-item sources; two would be two knobs
         # that mean the same thing.
@@ -1339,6 +1341,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             score_getcomics_result,
             accept_result,
             better_fallback,
+            rank_fallbacks,
+            pack_queue_key,
             get_series_alias_list,
             select_download_url,
             PROVIDER_LABELS,
@@ -1422,6 +1426,15 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
         # Whether a pack (more than the one missing issue) may be downloaded
         # in its place -- the "Download Packs" setting, off by default.
         packs_allowed = is_download_packs_enabled()
+
+        # Packs an earlier run queued within the cooldown. Only the issue that
+        # queued a pack is stamped, so without this one that never lands is
+        # queued again each night for the next issue it covers. Ignored on a
+        # scoped run, like the issue stamps below.
+        held_packs = (
+            get_recently_queued_packs(QUEUE_COOLDOWN_DAYS)
+            if only_series_id is None else set()
+        )
 
         # Get all mapped series
         mapped_series = get_all_mapped_series()
@@ -1813,6 +1826,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 # Two-tier: ACCEPT (direct match) beats FALLBACK (range pack).
                 best_accept = None   # (result, score) for best ACCEPT
                 best_fallback = None   # (result, score) for best FALLBACK
+                fallbacks = []   # every FALLBACK, for when the best is unusable
                 single_found = False
                 scored_results = []
 
@@ -1846,6 +1860,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                         single_found = True
                     elif decision == "FALLBACK":
                         best_fallback = better_fallback(best_fallback, result, score)
+                        fallbacks.append((result, score))
 
                 # Refine with year when multiple ACCEPT matches are ambiguous.
                 # Example: "Lobo 2" returns multiple Lobo volumes; "Lobo 2 2026"
@@ -1906,36 +1921,56 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             f"Refinement did not improve match — keeping original best ACCEPT {search_context}"
                         )
 
-                chosen = best_accept or best_fallback
-                if chosen:
-                    best_result, best_score = chosen
+                candidates = [best_accept] if best_accept else rank_fallbacks(fallbacks)
+                if candidates:
                     tier = "direct match" if best_accept else "range fallback"
-                    app_logger.info(
-                        f"Found match for {series_name} #{issue_num} ({tier}, score={best_score}): {best_result['title']} {search_context}"
-                    )
-
-                    # Get download links. Of a post split into several
-                    # downloads, only the part holding this issue is taken
-                    # (#542) -- the rest can be dozens of other issues.
-                    parts = select_parts_for_issue(
-                        get_result_parts(best_result), issue_num, series_name
-                    )
-                    # A pack holds more than this issue: a range post, or a
-                    # range part of a split post. Only taken when the user
-                    # turned Download Packs on.
-                    pack_skipped = not packs_allowed and any(
-                        is_pack_download(part, tier) for part in parts
-                    )
-
                     # Use config-driven provider priority
                     priority_str = get_setting("DOWNLOAD_PROVIDER_PRIORITY")
-                    downloads = []  # (part, provider, url, fallback_urls)
-                    for part in parts:
-                        (primary_provider, download_url), fallback_urls = select_download_url(
-                            part["links"], priority_str
+                    first_attempt = None
+                    for best_result, best_score in candidates:
+                        app_logger.info(
+                            f"Found match for {series_name} #{issue_num} ({tier}, score={best_score}): {best_result['title']} {search_context}"
                         )
-                        if download_url:
-                            downloads.append((part, primary_provider, download_url, fallback_urls))
+
+                        # Get download links. Of a post split into several
+                        # downloads, only the part holding this issue is taken
+                        # (#542) -- the rest can be dozens of other issues.
+                        parts = select_parts_for_issue(
+                            get_result_parts(best_result), issue_num, series_name
+                        )
+                        # A pack holds more than this issue: a range post, or a
+                        # range part of a split post. Only taken when the user
+                        # turned Download Packs on.
+                        pack_skipped = not packs_allowed and any(
+                            is_pack_download(part, tier) for part in parts
+                        )
+                        pack_held = any(
+                            is_pack_download(part, tier)
+                            and pack_queue_key(best_result, part) in held_packs
+                            for part in parts
+                        )
+
+                        downloads = []  # (part, provider, url, fallback_urls)
+                        for part in parts:
+                            (primary_provider, download_url), fallback_urls = select_download_url(
+                                part["links"], priority_str
+                            )
+                            if download_url:
+                                downloads.append((part, primary_provider, download_url, fallback_urls))
+
+                        if downloads and not pack_skipped and not pack_held:
+                            break
+                        # A deleted post, one without this issue, or a pack that
+                        # may not be taken: the next fallback may still do.
+                        if first_attempt is None:
+                            first_attempt = (best_result, best_score, parts,
+                                             pack_skipped, pack_held, downloads)
+                    else:
+                        # None was usable: report on the best match.
+                        (best_result, best_score, parts,
+                         pack_skipped, pack_held, downloads) = first_attempt
+                    if not best_accept:
+                        best_fallback = (best_result, best_score)
                     download_url = downloads[0][2] if downloads else None
 
                     if pack_skipped:
@@ -1972,6 +2007,27 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                                 },
                                 "all_results": scored_results,
                                 "status": "pack_skipped",
+                            })
+                    elif pack_held:
+                        app_logger.info(
+                            f"Not queuing pack {best_result['title']} again for "
+                            f"{series_name} #{issue_num}: queued within the last "
+                            f"{QUEUE_COOLDOWN_DAYS} days {search_context}"
+                        )
+                        gc_miss = (
+                            download_runs.OUTCOME_PACK_HELD, best_result.get("title", "")
+                        )
+                        if dry_run:
+                            simulation_results.append({
+                                "series": series_name,
+                                "issue": issue_num,
+                                "issue_year": issue_year,
+                                "series_volume": series_volume,
+                                "search_context": search_context,
+                                "best_accept": None,
+                                "best_fallback": None,
+                                "all_results": scored_results,
+                                "status": "pack_held",
                             })
                     elif not parts:
                         app_logger.warning(
@@ -2120,6 +2176,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             run.flush()
                             download_queue.put(task)
                             queued_download_urls[download_url] = f"{series_name} #{issue_num}"
+                            if is_pack_download(part, tier):
+                                mark_pack_queued(pack_queue_key(best_result, part))
 
                             download_count += 1
                             app_logger.info(f"Queued download for {series_name} #{issue_num}: {filename} {search_context}")

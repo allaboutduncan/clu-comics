@@ -1366,6 +1366,18 @@ def is_pack_download(part: dict, tier: str) -> bool:
     return tier == "range fallback"
 
 
+def pack_queue_key(result: dict, part: dict) -> str:
+    """What identifies one pack for the sweep's hold on it (``pack_queue_log``).
+
+    The post's address and the part's label, because a split post holds several
+    packs and taking a different one is correct. Not the download URL:
+    getcomics' /dls/ links are tokenized. ``#canonical`` only marks an old index
+    row, so the same post found live has the same key.
+    """
+    link = (result.get("link") or "").removesuffix("#canonical")
+    return f"{link}|{part.get('label') or ''}"
+
+
 def download_filename(title: str) -> str:
     """The queued download's file name for a post or part title."""
     return title.replace("/", "-").replace("\\", "-").replace("#", "").strip() + ".cbz"
@@ -2717,6 +2729,12 @@ def _score_issue_title(result_title: str, search: SearchCriteria) -> ComicScore:
     if range_contains_target and _span_starts_before_volume(result_title, search.volume_year):
         return ComicScore(score=-100, range_contains_target=True)
 
+    # ...and so is a pack that opens the run at #1 well after the wanted volume
+    # began. Batman (2011) #50 came out in 2016, inside the span of the next
+    # volume's "Batman #1 – 85 (2016-2020)" (#558).
+    if range_contains_target and _pack_opens_a_later_volume(result_title, search.volume_year):
+        return ComicScore(score=-100, range_contains_target=True)
+
     # Phase 3: Title tightness (+15/-10)
     score += _score_title_tightness(title_lower, series_lower, issue_num, is_dot_issue, search)
 
@@ -2808,6 +2826,22 @@ def _span_starts_before_volume(title: str, volume_year: int | None) -> bool:
     if not volume_year:
         return False
     return any(int(a) < volume_year - 1 for a, _ in _YEAR_SPAN.findall(title))
+
+
+_PACK_FROM_ONE = re.compile(r'#0*1\s*[-\u2013\u2014]\s*#?\d')
+
+
+def _pack_opens_a_later_volume(title: str, volume_year: int | None) -> bool:
+    """True when a "#1 – 85 (2016-2020)" pack starts after the volume began.
+
+    A volume's #1 comes out when the volume begins, so a pack from #1 dated
+    later is another volume's. Only packs from #1: "#41 – 52 (2015-2016)" is a
+    later stretch of the same run. The same one year is tolerated.
+    """
+    if not volume_year or not _PACK_FROM_ONE.search(title):
+        return False
+    spans = _YEAR_SPAN.findall(title)
+    return bool(spans) and all(int(a) > volume_year + 1 for a, _ in spans)
 
 
 _ONESHOT_NOISE = frozenset({
@@ -3296,6 +3330,21 @@ def better_fallback(current, candidate, score):
     if current is None or score > current[1]:
         return (candidate, score)
     return current
+
+
+# How many range fallbacks are tried for one issue. Resolving one can cost a
+# page fetch with retries, so a run of dead posts has to end somewhere.
+MAX_FALLBACKS_TRIED = 3
+
+
+def rank_fallbacks(fallbacks: list) -> list:
+    """The ``(candidate, score)`` FALLBACKs to try, best first.
+
+    The best-scoring post may be gone, hold no part for the issue or be a pack
+    that may not be taken, while the next one would do (#558). The order is
+    :func:`better_fallback`'s: highest score first, a tie keeps the earlier.
+    """
+    return sorted(fallbacks, key=lambda f: -f[1])[:MAX_FALLBACKS_TRIED]
 
 
 def simulate_search(
@@ -6242,8 +6291,10 @@ def search_getcomics_for_issue(
                         names in the live-search queries so alias-named posts are
                         found. If None, aliases are loaded from the DB.
         publisher_name: Publisher context used by the caller's scorer.
-        include_unresolved_packs: If false, don't add a bare index pack that
-            would need a post fetch. Live results and known split parts are unchanged.
+        include_unresolved_packs: False when Download Packs is off. A held
+            result is then added only if its page is already scraped and has a
+            part for this issue that is not itself a pack. Live results are
+            unchanged.
 
     Returns:
         list: Combined search results from GetComics (deduplicated), or empty list if none found.
@@ -6534,11 +6585,16 @@ def search_getcomics_for_issue(
             link = result["link"]
             if link in seen:
                 continue
-            # A bare index range costs a post fetch just to discard it when
-            # packs are off. Keep live results and already-scraped split
-            # pages: an individually labelled issue on those can still win.
-            if not include_unresolved_packs and not (result.get("links") or result.get("parts")):
-                continue
+            # With packs off a held pack could only be skipped, and it can
+            # outrank a live split post that has the issue as its own part. A
+            # bare index row would cost a post fetch just to find that out.
+            if not include_unresolved_packs:
+                if not (result.get("links") or result.get("parts")):
+                    continue
+                parts = select_parts_for_issue(
+                    get_result_parts(result), issue_num, series_name)
+                if all(is_pack_download(part, "range fallback") for part in parts):
+                    continue
             results.append(result)
             seen.add(link)
 

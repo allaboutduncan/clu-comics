@@ -89,6 +89,18 @@ the run; the rest is picked up next time.
 > cannot be read or parsed lets the issue through — pinning an issue off the
 > list forever is far worse than one extra search.
 
+> **A pack is held by itself, in `pack_queue_log`.** Only the issue that queued
+> a pack is stamped, so one that never lands was queued again each night for the
+> next issue in its range. Stamping the whole range instead would hide single
+> issues that can be found. The key is `pack_queue_key` (post address and part
+> label), the window is `QUEUE_COOLDOWN_DAYS`, and a scoped run ignores it. A
+> held pack is passed over like any unusable fallback, so the next fallback and
+> the lower-priority sources still get their turn.
+
+> **Fallbacks are tried in order** (`rank_fallbacks`, at most
+> `MAX_FALLBACKS_TRIED`) until one has a usable part, in the sweep and in the
+> simulation. The best-scoring row can be a deleted post in the scrape index.
+
 #### The release gate is store date, else cover date (#910)
 
 `core.download_utils.issue_release_date(issue)` is the one rule, used by the

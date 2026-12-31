@@ -7,8 +7,15 @@
   Indexed packs are considered alongside live results, using the wanted
   series and its aliases; a single issue still wins. When the live search
   fails, indexed packs are held back so the issue can be tried again.
-  With Download Packs off, a pack found only in the index does not trigger
-  a post fetch just to discard it.
+  With Download Packs off, an indexed pack is left out, so it cannot stand in
+  the way of a post that has the issue as its own part.
+  If the best pack's post is gone or has no part for the issue, the next best
+  is tried.
+  A pack that was queued is not queued again for 7 days, whichever issue
+  finds it, so one that never arrives is not downloaded every night.
+  A pack that starts at #1 more than a year after the wanted volume began is
+  taken for a later volume's and rejected. Reading-list entries from a CBL are
+  searched with the volume's start year, not the issue's own year.
   A pack's advertised range skips other issues of the same volume for
   this sweep only. If the file never arrives or an issue is missing from it,
   those issues can be searched again the next night. Reading-list entries
