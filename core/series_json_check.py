@@ -319,6 +319,42 @@ def _still_blank_reason(path):
     return (row or {}).get("error_message") or "Still incomplete after the refresh"
 
 
+def refresh_one(path, provider="auto"):
+    """Rewrite one series.json from a provider, then re-check it. Never raises.
+
+    Returns None when the file now passes, else why it still does not. The
+    verdict is the **re-check's** (``recheck_file``), never the provider
+    call's: a provider can answer and still have no description. ``force`` is
+    never passed, so hand edits are kept. Shared by "Refresh all" and by a
+    selection on the page (``core.problem_bulk``), so the two cannot drift.
+    """
+    from core.config import is_oneshot_folder
+    from core.series_json_builder import refresh_series_json
+    from helpers.library import is_valid_library_path, resolve_provider_library_id
+
+    folder = os.path.dirname(path)
+    try:
+        if not os.path.isdir(folder):
+            return "Folder not found"
+        if not is_valid_library_path(folder):
+            return "Folder is not inside a library"
+        if is_oneshot_folder(folder):
+            return "One-shot folders get no series.json"
+        res = refresh_series_json(
+            folder,
+            library_id=resolve_provider_library_id(None, folder),
+            provider=provider,
+        )
+        if not res.get("success"):
+            return res.get("error") or "The provider returned nothing"
+        if recheck_file(path):
+            return None
+        return _still_blank_reason(path)
+    except Exception as e:
+        app_logger.error(f"series.json refresh failed for {folder}: {e}")
+        return f"Unexpected error: {e}"
+
+
 def refresh_all(op_id=None, provider="auto"):
     """Refresh every open series.json row. Never raises.
 
@@ -326,9 +362,6 @@ def refresh_all(op_id=None, provider="auto"):
     reason}]}`` and keeps it for :func:`last_bulk_result`.
     """
     from core.app_state import update_operation
-    from core.config import is_oneshot_folder
-    from core.series_json_builder import refresh_series_json
-    from helpers.library import is_valid_library_path, resolve_provider_library_id
 
     result = {
         "started_at": time.time(), "finished_at": None,
@@ -344,31 +377,10 @@ def refresh_all(op_id=None, provider="auto"):
 
     for i, path in enumerate(paths, start=1):
         folder = os.path.dirname(path)
-        reason = None
-        try:
-            if not os.path.isdir(folder):
-                reason = "Folder not found"
-            elif not is_valid_library_path(folder):
-                reason = "Folder is not inside a library"
-            elif is_oneshot_folder(folder):
-                reason = "One-shot folders get no series.json"
-            else:
-                res = refresh_series_json(
-                    folder,
-                    library_id=resolve_provider_library_id(None, folder),
-                    provider=provider,
-                )
-                if not res.get("success"):
-                    reason = res.get("error") or "The provider returned nothing"
-                elif recheck_file(path):
-                    result["fixed"] += 1
-                else:
-                    reason = _still_blank_reason(path)
-        except Exception as e:
-            reason = f"Unexpected error: {e}"
-            app_logger.error(f"series.json bulk refresh failed for {folder}: {e}")
-
-        if reason:
+        reason = refresh_one(path, provider=provider)
+        if reason is None:
+            result["fixed"] += 1
+        else:
             result["failed"].append({"folder": folder, "path": path, "reason": reason})
             app_logger.debug(f"series.json bulk refresh: {folder}: {reason}")
         if op_id:

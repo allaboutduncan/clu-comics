@@ -343,6 +343,45 @@ def set_dismissed(path, source, dismissed=True):
         return False
 
 
+def apply_bulk(action, items):
+    """Dismiss, restore or remove several rows in one transaction.
+
+    ``items`` is a list of ``(path, source)`` pairs: the page's selection.
+    ``action`` is ``dismiss``, ``undismiss`` or ``remove``. Returns the number
+    of rows changed, or None when the write failed (nothing is changed then:
+    the transaction is rolled back, so a selection is never half-applied).
+
+    Only the database-only actions are here. Re-check and Delete read or move
+    files, one per request, so a slow mount cannot outlast the request timeout.
+    """
+    statements = {
+        "dismiss": "UPDATE problem_files SET dismissed_at = CURRENT_TIMESTAMP "
+                   "WHERE path = ? AND source = ?",
+        "undismiss": "UPDATE problem_files SET dismissed_at = NULL "
+                     "WHERE path = ? AND source = ?",
+        "remove": "DELETE FROM problem_files WHERE path = ? AND source = ?",
+    }
+    sql = statements[action]
+    try:
+        from core.database import db_conn
+
+        with db_conn() as conn:
+            if not conn:
+                return None
+            changed = 0
+            try:
+                for path, source in items:
+                    changed += conn.execute(sql, (path, source)).rowcount
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return changed
+    except Exception as e:
+        app_logger.error(f"Could not {action} {len(items)} Library Health entries: {e}")
+        return None
+
+
 def get_problem(path, source):
     """One row as a dict, or None."""
     try:

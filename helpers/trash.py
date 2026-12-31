@@ -255,6 +255,51 @@ def _acting_user_id():
         return None
 
 
+def trash_outlook(paths):
+    """Whether trashing *paths* would keep all of them.
+
+    Returns ``{enabled, max_size, size, permanent}``. ``permanent`` is True when
+    something would be deleted for good: the trash is off, or it has no room for
+    these beside what it holds. Eviction goes by file date, not by when an item
+    was trashed, so which ones would go is not predictable.
+    """
+    size = 0
+    for path in paths:
+        try:
+            size += _get_item_size(path)
+        except OSError:
+            pass
+    enabled = get_trash_dir() is not None
+    max_size = get_trash_max_size_bytes()
+    return {
+        "enabled": enabled,
+        "max_size": max_size,
+        "size": size,
+        "permanent": not enabled or get_trash_size() + size > max_size,
+    }
+
+
+def _unique_trash_path(trash_dir, basename):
+    """A path in the trash that nothing occupies yet.
+
+    The timestamp alone is not enough: a selection trashes several files a
+    second, and moving onto a taken name overwrites a file that was meant to be
+    recoverable (or nests a folder inside its namesake).
+    """
+    dest_path = os.path.join(trash_dir, basename)
+    if not os.path.lexists(dest_path):
+        return dest_path
+
+    name, ext = os.path.splitext(basename)
+    stamped = f"{name}_{int(time.time())}"
+    dest_path = os.path.join(trash_dir, f"{stamped}{ext}")
+    n = 2
+    while os.path.lexists(dest_path):
+        dest_path = os.path.join(trash_dir, f"{stamped}_{n}{ext}")
+        n += 1
+    return dest_path
+
+
 def move_to_trash(source_path):
     """
     Move a file or directory to the trash.
@@ -296,15 +341,7 @@ def move_to_trash(source_path):
         _evict_oldest(item_size)
 
     # Determine destination name with collision handling
-    basename = os.path.basename(source_path)
-    dest_path = os.path.join(trash_dir, basename)
-
-    if os.path.exists(dest_path):
-        name, ext = os.path.splitext(basename)
-        if os.path.isdir(source_path) and not ext:
-            dest_path = os.path.join(trash_dir, f"{basename}_{int(time.time())}")
-        else:
-            dest_path = os.path.join(trash_dir, f"{name}_{int(time.time())}{ext}")
+    dest_path = _unique_trash_path(trash_dir, os.path.basename(source_path))
 
     try:
         parent_dir = os.path.dirname(source_path)

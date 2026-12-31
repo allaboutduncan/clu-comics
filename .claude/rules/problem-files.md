@@ -1,6 +1,8 @@
 ---
 paths:
   - "core/problem_files.py"
+  - "core/problem_bulk.py"
+  - "cbz_ops/rebuild_process.py"
   - "core/problem_replacements.py"
   - "core/library_health.py"
   - "core/series_json_check.py"
@@ -163,7 +165,57 @@ Things that look arbitrary and are not:
   benefit. It calls `invalidate_thumbnail` *before* `regenerate_thumbnail`:
   `/api/thumbnail` refuses to re-attempt an errored row whose mtime has not
   changed, so without it the retry succeeds and the grid still serves
-  `error.svg`. A "retry all" would need the registry.
+  `error.svg`. Re-checking a *selection* is the background run below.
+- **A selection acts on the rows that offer the action themselves, and the
+  bar is drawn from them.** `bulkActions()` reads `actionsFor(row)`, the same
+  function that draws a row's buttons, for every selected row. A selection of
+  one source gets that source's actions, labels and primary button
+  (series.json: **Refresh** primary, Re-check, Dismiss, Remove); a mixed one
+  gets each action once, for the rows that have it, under the shared wording
+  in `BULK`, and each badge says how many rows it reaches. So the bar cannot
+  offer Delete on a healthy file or Re-check on an unreachable one. Search,
+  Edit pages and Info stay per row (each is a dialog over one file). Select all means every *listed* row,
+  and a row that leaves the list leaves the selection (`pruneSelection`). The
+  selection key is built from the row object and never read back from the DOM.
+- **A selection's file work runs on the server, not in the page**
+  (`core/problem_bulk.py`). Dismiss, Restore and Remove are one request and
+  one transaction (`core.problem_files.apply_bulk`, `None` on a failed write).
+  Re-check, Refresh (series.json), Rebuild, Salvage rebuild and Delete go
+  through the same
+  `POST /api/problem-files/bulk`, which starts one thread, registers an
+  operation and answers at once; the page follows
+  `GET …/bulk/status` and never issues a request per row. A reload, or
+  closing the page, changes nothing: `status` carries the running run and the
+  last run's report, which stays until `…/bulk/ack`. `…/bulk/stop` is a flag
+  read between rows. One run at a time (`claim`, whose token `release` needs:
+  `run` frees the slot itself, so a late release must not drop the next run's
+  claim); a series.json refresh also
+  takes the series.json `_scan_lock`. The thread pushes an application
+  context (trash and provider lookups read `current_app`) and is wrapped in
+  `operation_keepalive`. Each row is re-validated when its turn comes: Delete
+  is `_delete_listed`, the body of the single-row route, so both apply the
+  same guards, and is one deletion per path (a path that does not exist is
+  cleared only when `is_path_provably_gone`; an unmounted library is a failure
+  and the row stays); Salvage is `_salvage_listed`,
+  shared with its row route the same way; Rebuild (`_rebuild_listed`) runs
+  the subprocess `/stream/single_file` runs (`python -m cbz_ops.single_file`),
+  one file at a time, so it records and clears its own rows exactly as the
+  row's button does, and reports the `rebuild` row's message on failure. It
+  goes through `cbz_ops/rebuild_process.run_rebuild`, which ends a rebuild that
+  passes `REBUILD_TIMEOUT`, or `STOP_GRACE` after Stop, and puts the comic back
+  from `.zip`/`.zip.bak` (recognised by size and mtime, never by name; not
+  touched while the process is still alive);
+  Refresh is
+  `series_json_check.refresh_one`, shared with "Refresh all"; "fixed" is the
+  row's own state after the retry, never the return value. One row failing or
+  raising never ends the run. State is in memory (single worker); the report
+  is not a ledger. A delete is confirmed after `…/bulk/delete-check`
+  (`helpers.trash.trash_outlook`) so the dialog says when files will not be
+  kept, and the report's `not_in_trash` counts those that were not. The page
+  marks a run as going as soon as it starts one: a short run ends before the
+  first `status`, and only a known run's end re-reads the list. Per-row lines are DEBUG, one INFO summary per run. Tests:
+  `tests/unit/test_problem_bulk.py`, `TestBulk`/`TestBulkBackground`/`TestRebuildListed` in
+  `tests/routes/test_problem_files_routes.py`.
 - **`MAX_OPEN_PROBLEMS` caps new inserts, never updates.** A mount whose
   permissions get revoked mid-scan turns every file into an `OSError`; the cap
   turns a 40,000-row page into 2,000 rows and one log line.

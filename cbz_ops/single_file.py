@@ -11,6 +11,11 @@ from core.settings import get_int
 from helpers import extract_rar_with_unar, open_zip_for_write, describe_archive_error
 
 
+# What convert_to_cbz reads: the first group is converted, a .cbz is rebuilt.
+RAR_EXTENSIONS = ('.rar', '.cbr', '.cb7')
+REBUILD_EXTENSIONS = RAR_EXTENSIONS + ('.cbz',)
+
+
 def _flatten_single_wrapper_dir(extraction_dir):
     """
     If extraction produced a single top-level directory containing all files,
@@ -510,7 +515,7 @@ def convert_to_cbz(file_path):
 
     # A .cb7 (7-Zip) goes the same way as a RAR: the extraction ladder is
     # unrar, then 7z, then unar, and the tools read content, not names (#915).
-    if file_path.lower().endswith(('.rar', '.cbr', '.cb7')):
+    if file_path.lower().endswith(RAR_EXTENSIONS):
         app_logger.info("Converting RAR/CBR/CB7 to CBZ format")
 
         base_name = os.path.splitext(file_path)[0]  # Removes the extension
