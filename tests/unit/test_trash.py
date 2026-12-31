@@ -84,6 +84,37 @@ class TestMoveToTrash:
         assert len(trash_files) == 2
         assert "comic.cbz" in trash_files
 
+    def test_same_name_within_one_second_keeps_every_file(self, app, trash_dir, tmp_path):
+        """A selection trashes files back to back: the timestamp suffix alone
+        repeats, and the move then overwrote the previous copy."""
+        with app.app_context(), patch("helpers.trash.time.time", return_value=1000.5):
+            from helpers.trash import get_trash_manifest, move_to_trash
+            for i in range(4):
+                folder = tmp_path / f"series{i}"
+                folder.mkdir()
+                (folder / "Batman 001.cbz").write_bytes(b"copy %d" % i)
+                assert move_to_trash(str(folder / "Batman 001.cbz"))["trashed"] is True
+            manifest = get_trash_manifest()
+
+        kept = {p.name: p.read_bytes() for p in trash_dir.glob("*.cbz")}
+        assert sorted(kept.values()) == [b"copy 0", b"copy 1", b"copy 2", b"copy 3"]
+        assert set(manifest) == set(kept)
+
+    def test_same_named_folders_within_one_second_are_not_nested(
+        self, app, trash_dir, tmp_path
+    ):
+        with app.app_context(), patch("helpers.trash.time.time", return_value=1000.5):
+            from helpers.trash import move_to_trash
+            for i in range(3):
+                folder = tmp_path / f"publisher{i}" / "Batman"
+                folder.mkdir(parents=True)
+                (folder / "notes.txt").write_text(str(i))
+                move_to_trash(str(folder))
+
+        folders = [p for p in trash_dir.iterdir() if p.is_dir()]
+        assert len(folders) == 3
+        assert all([c.name for c in f.iterdir()] == ["notes.txt"] for f in folders)
+
     def test_size_enforcement(self, tmp_path):
         """Oldest items are evicted when over limit."""
         trash_dir = tmp_path / "trash"
@@ -149,6 +180,31 @@ class TestMoveToTrash:
         assert result["trashed"] is False
         assert not source_dir.exists()
         assert not os.path.exists(os.path.join(str(trash_dir), "CvinfoSeries"))
+
+
+class TestTrashOutlook:
+
+    @pytest.mark.parametrize("held,size,permanent", [(0, 100, False), (0, 2000, True),
+                                                     (900, 200, True)])
+    def test_room_counts_what_the_trash_already_holds(
+        self, app, trash_dir, tmp_path, held, size, permanent
+    ):
+        from helpers import trash
+
+        (trash_dir / "old.cbz").write_bytes(b"x" * held)
+        comic = tmp_path / "a.cbz"
+        comic.write_bytes(b"x" * size)
+        with app.app_context(), patch.object(trash, "get_trash_max_size_bytes", return_value=1000):
+            outlook = trash.trash_outlook([str(comic), str(tmp_path / "missing.cbz")])
+        assert outlook == {"enabled": True, "max_size": 1000, "size": size,
+                           "permanent": permanent}
+
+    def test_a_disabled_trash_keeps_nothing(self, disabled_app, tmp_path):
+        from helpers.trash import trash_outlook
+
+        with disabled_app.app_context():
+            outlook = trash_outlook([str(tmp_path / "a.cbz")])
+        assert outlook["enabled"] is False and outlook["permanent"] is True
 
 
 class TestEmptyTrash:

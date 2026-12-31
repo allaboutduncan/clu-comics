@@ -16,6 +16,7 @@ Dismiss, Restore and Remove are not here: they are database-only and finish
 inside the request (``core.problem_files.apply_bulk``).
 """
 
+import itertools
 import threading
 import time
 
@@ -44,10 +45,17 @@ _LABELS = {
 
 _lock = threading.Lock()
 _state = {"running": None, "last": None, "stop": False}
+_tokens = itertools.count(1)
+_holder = None  # token of the run that has the slot
 
 
 def claim(action, total):
-    """Take the one run slot. False when a run is already going."""
+    """Take the one run slot.
+
+    Returns the token :func:`release` needs, or False when a run is already
+    going.
+    """
+    global _holder
     with _lock:
         if _state["running"] is not None:
             return False
@@ -56,7 +64,8 @@ def claim(action, total):
             "op_id": None, "started_at": time.time(),
         }
         _state["stop"] = False
-        return True
+        _holder = next(_tokens)
+        return _holder
 
 
 def set_op(op_id):
@@ -65,11 +74,30 @@ def set_op(op_id):
             _state["running"]["op_id"] = op_id
 
 
-def release():
-    """Give the slot back. Safe to call twice; ``run`` already does."""
+def release(token):
+    """Give back the slot ``claim`` returned ``token`` for.
+
+    Safe to call after ``run``, which already freed it: by then another run may
+    have claimed the slot, and its claim is left alone.
+    """
     with _lock:
-        _state["running"] = None
-        _state["stop"] = False
+        if token == _holder:
+            _free_slot()
+
+
+def reset():
+    """Forget the running run and the last report. For tests."""
+    with _lock:
+        _free_slot()
+        _state["last"] = None
+
+
+def _free_slot():
+    """Call with ``_lock`` held."""
+    global _holder
+    _holder = None
+    _state["running"] = None
+    _state["stop"] = False
 
 
 def request_stop():
@@ -81,7 +109,7 @@ def request_stop():
         return True
 
 
-def _stop_requested():
+def stop_requested():
     with _lock:
         return _state["stop"]
 
@@ -128,14 +156,15 @@ def series_json_step(provider="auto"):
     return step
 
 
-def run(action, pairs, step, op_id=None):
+def run(action, pairs, step, op_id=None, finish=None):
     """Apply ``step(path, source)`` to every pair. Never raises.
 
     ``step`` returns ``(OK | UNCHANGED | FAILED, reason)``. One row failing,
     or raising, never ends the run. Returns the report, which is also kept for
     :func:`status`: ``{action, total, done, ok, unchanged: [...], failed:
     [...], stopped, started_at, finished_at}``, the two lists holding
-    ``{path, source, reason}``.
+    ``{path, source, reason}``. ``finish()`` may add keys to it once the last
+    row is done.
     """
     from core.app_state import update_operation
 
@@ -148,7 +177,7 @@ def run(action, pairs, step, op_id=None):
         if op_id:
             update_operation(op_id, current=0, total=len(pairs), detail="Starting")
         for i, (path, source) in enumerate(pairs, start=1):
-            if _stop_requested():
+            if stop_requested():
                 result["stopped"] = True
                 break
             try:
@@ -170,6 +199,8 @@ def run(action, pairs, step, op_id=None):
                     _state["running"]["current"] = i
             if op_id:
                 update_operation(op_id, current=i, detail=f"{i} of {len(pairs)}")
+        if finish is not None:
+            result.update(finish())
     except Exception as e:  # the bookkeeping itself; steps are caught above
         app_logger.error(f"Library Health {_LABELS.get(action, action)} run crashed: {e}")
         result["error"] = str(e)
@@ -177,8 +208,7 @@ def run(action, pairs, step, op_id=None):
         result["finished_at"] = time.time()
         with _lock:
             _state["last"] = result
-            _state["running"] = None
-            _state["stop"] = False
+            _free_slot()
 
     problems = result["unchanged"] + result["failed"]
     shown = "; ".join(f"{p['path']} ({p['reason']})" for p in problems[:20])

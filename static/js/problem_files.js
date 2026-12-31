@@ -1223,16 +1223,40 @@
             .then(refresh);
     }
 
+    /**
+     * What the trash would do with these rows (see trash_outlook in
+     * helpers/trash.py), or null when the server could not say.
+     */
+    function trashOutlook(rows) {
+        return postJson('/api/problem-files/bulk/delete-check', { items: selectionItems(rows) })
+            .then(function (res) { return res.ok && res.data.success ? res.data : null; })
+            .catch(function () { return null; });
+    }
+
     /** What to ask before a background action, or null to just start it. */
-    function bulkConfirmation(act, rows) {
+    function bulkConfirmation(act, rows, outlook) {
         if (act === 'delete') {
             var paths = {};
             rows.forEach(function (row) { paths[row.path] = true; });
+            var count = plural(Object.keys(paths).length, 'file or folder', 'files and folders');
+            var message = count + ' will be moved to the trash.';
+            var note = '';
+            if (!outlook) {
+                note = 'Anything the trash has no room for is permanently deleted. ';
+            } else if (!outlook.enabled) {
+                message = count + ' will be permanently deleted. The trash is turned off.';
+            } else if (outlook.permanent) {
+                message = count + ' (' + CLU.formatFileSize(outlook.size) + ') will be deleted, ' +
+                    'and the trash does not have room for all of it.';
+                note = 'The trash keeps up to ' + CLU.formatFileSize(outlook.max_size) +
+                    '. Items beyond that, from this selection or already in the trash, ' +
+                    'are permanently deleted. ';
+            }
             return {
                 title: 'Delete the selected entries?',
-                message: plural(Object.keys(paths).length, 'file or folder', 'files and folders') +
-                    ' will be moved to the trash.',
-                detail: 'An empty folder is removed outright, after checking it is still empty. ' +
+                message: message,
+                detail: note +
+                    'An empty folder is removed outright, after checking it is still empty. ' +
                     'This runs in the background.',
                 confirmText: 'Delete', variant: 'danger'
             };
@@ -1268,8 +1292,10 @@
     }
 
     function bulkStart(act, rows) {
-        var ask = bulkConfirmation(act, rows);
-        return (ask ? CLU.confirm(ask) : Promise.resolve(true)).then(function (ok) {
+        return (act === 'delete' ? trashOutlook(rows) : Promise.resolve(null)).then(function (outlook) {
+            var ask = bulkConfirmation(act, rows, outlook);
+            return ask ? CLU.confirm(ask) : true;
+        }).then(function (ok) {
             if (!ok) return;
             return postJson('/api/problem-files/bulk', { action: act, items: selectionItems(rows) })
                 .then(function (res) {
@@ -1278,6 +1304,10 @@
                         return;
                     }
                     clearSelection();
+                    // Shown as running before asking: a short run is over by
+                    // the first answer, and the list is only re-read when a
+                    // run was known to be going.
+                    applyBulkStatus({ running: { action: act, total: res.data.total, current: 0 } });
                     return loadBulkStatus();
                 })
                 .catch(function () { CLU.showError('Could not start'); });
@@ -1318,6 +1348,8 @@
         if (unchanged.length) parts.push(CLU.formatCount(unchanged.length) + ' ' + t.unchanged);
         if (failed.length) parts.push(CLU.formatCount(failed.length) + ' ' + t.failed);
         var skipped = result.total - result.done;
+        var lost = result.not_in_trash || 0;
+        if (lost) parts.push(CLU.formatCount(lost) + ' permanently deleted (not kept in the trash)');
         if (result.stopped && skipped > 0) parts.push(CLU.formatCount(skipped) + ' not reached (stopped)');
         var when = result.finished_at ? new Date(result.finished_at * 1000).toLocaleString() : '';
         var SHOWN = 20;
@@ -1329,7 +1361,7 @@
             (rest.length > SHOWN ? '<li>and ' + CLU.formatCount(rest.length - SHOWN) + ' more</li>' : '') +
             '</ul>'
             : '';
-        var tone = result.error || failed.length ? 'danger' : (rest.length || skipped > 0 ? 'warning' : 'success');
+        var tone = result.error || failed.length ? 'danger' : (rest.length || skipped > 0 || lost ? 'warning' : 'success');
         host.innerHTML =
             '<div class="alert alert-' + tone + ' alert-dismissible mb-3" role="alert">' +
             '<div><strong>' + CLU.escapeHtml(t.title) + ' of a selection</strong>' +

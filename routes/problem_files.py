@@ -247,40 +247,36 @@ def _salvage_listed(path, source):
     }, 200
 
 
-# What Rebuild (cbz_ops.single_file.convert_to_cbz) reads.
-_REBUILD_EXTENSIONS = (".cbz", ".cbr", ".rar")
-
-
 def _rebuild_listed(path, source):
     """Rebuild one listed comic for a selection. Returns ``(outcome, reason)``.
 
     Runs the same subprocess the row's Rebuild button streams
     (``/stream/single_file``), so the two are one rebuild: it records or clears
     its own Library Health rows, and a large archive is unpacked outside this
-    process.
+    process. One that hangs is ended, and the comic put back
+    (``cbz_ops.rebuild_process``).
     """
-    import subprocess
-    import sys
-
+    from cbz_ops.rebuild_process import RebuildInterrupted, run_rebuild
+    from cbz_ops.single_file import REBUILD_EXTENSIONS
     from core import problem_bulk
     from core.problem_files import SOURCE_REBUILD, get_problem, has_problem
     from helpers.library import is_critical_path
 
     if not has_problem(path):
         return problem_bulk.FAILED, "No longer listed"
-    if not os.path.isfile(path) or not path.lower().endswith(_REBUILD_EXTENSIONS):
+    if not os.path.isfile(path) or not path.lower().endswith(REBUILD_EXTENSIONS):
         return problem_bulk.FAILED, "Rebuild does not apply to this entry"
     if is_critical_path(path):
         return problem_bulk.FAILED, "That path is protected"
 
-    done = subprocess.run(
-        [sys.executable, "-u", "-m", "cbz_ops.single_file", path],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    try:
+        returncode = run_rebuild(path, should_stop=problem_bulk.stop_requested)
+    except RebuildInterrupted as e:
+        return problem_bulk.FAILED, str(e)
     remaining = get_problem(path, source)
-    if done.returncode == 0 and remaining is None:
+    if returncode == 0 and remaining is None:
         return problem_bulk.OK, None
-    if done.returncode != 0:
+    if returncode != 0:
         # A failed rebuild records its own row; that message is the news.
         failure = get_problem(path, SOURCE_REBUILD) or remaining or {}
         return problem_bulk.UNCHANGED, failure.get("error_message") or "Rebuild failed"
@@ -329,6 +325,44 @@ BULK_ACTIONS = ("dismiss", "undismiss", "remove")
 BULK_MAX_ITEMS = 1000
 
 
+def _selection_pairs(data):
+    """The ``(path, source)`` pairs of a selection: ``(pairs, error_response)``."""
+    from core.problem_files import KNOWN_SOURCES
+
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return None, (jsonify({"success": False, "error": "Nothing selected"}), 400)
+    if len(items) > BULK_MAX_ITEMS:
+        return None, (jsonify({"success": False, "error": "Too many entries selected"}), 400)
+
+    pairs = []
+    for item in items:
+        path = item.get("path") if isinstance(item, dict) else None
+        source = item.get("source") if isinstance(item, dict) else None
+        if not path or not isinstance(path, str) or source not in KNOWN_SOURCES:
+            return None, (jsonify({"success": False,
+                                   "error": "Invalid entry in selection"}), 400)
+        pairs.append((path, source))
+    return pairs, None
+
+
+@problem_files_bp.route("/api/problem-files/bulk/delete-check", methods=["POST"])
+def api_bulk_delete_check():
+    """Would the trash keep this selection? Asked before the confirmation.
+
+    Body: ``{"items": [...]}`` as for ``/bulk``. Changes nothing. Only listed
+    paths are measured.
+    """
+    from core.problem_files import has_problem
+    from helpers.trash import trash_outlook
+
+    pairs, error = _selection_pairs(request.get_json(silent=True) or {})
+    if error:
+        return error
+    paths = [p for p in dict.fromkeys(path for path, _source in pairs) if has_problem(p)]
+    return jsonify({"success": True, **trash_outlook(paths)})
+
+
 @problem_files_bp.route("/api/problem-files/bulk", methods=["POST"])
 def api_bulk():
     """Apply one action to every selected entry.
@@ -340,26 +374,16 @@ def api_bulk():
     is off-request, and the page follows ``/api/problem-files/bulk/status``.
     """
     from core.problem_bulk import BACKGROUND_ACTIONS
-    from core.problem_files import KNOWN_SOURCES, apply_bulk
+    from core.problem_files import apply_bulk
 
     data = request.get_json(silent=True) or {}
     action = data.get("action")
     if action not in BULK_ACTIONS and action not in BACKGROUND_ACTIONS:
         return jsonify({"success": False, "error": "Unknown action"}), 400
 
-    items = data.get("items")
-    if not isinstance(items, list) or not items:
-        return jsonify({"success": False, "error": "Nothing selected"}), 400
-    if len(items) > BULK_MAX_ITEMS:
-        return jsonify({"success": False, "error": "Too many entries selected"}), 400
-
-    pairs = []
-    for item in items:
-        path = item.get("path") if isinstance(item, dict) else None
-        source = item.get("source") if isinstance(item, dict) else None
-        if not path or not isinstance(path, str) or source not in KNOWN_SOURCES:
-            return jsonify({"success": False, "error": "Invalid entry in selection"}), 400
-        pairs.append((path, source))
+    pairs, error = _selection_pairs(data)
+    if error:
+        return error
 
     if action in BACKGROUND_ACTIONS:
         return _start_background(action, pairs, data)
@@ -382,6 +406,7 @@ def _start_background(action, pairs, data):
     from core.problem_files import SOURCE_SERIES_JSON
 
     holds_scan_lock = False
+    finish = None
     if action == problem_bulk.ACTION_REFRESH_SERIES_JSON:
         from core.series_json_builder import PROVIDER_CHOICES
 
@@ -394,11 +419,23 @@ def _start_background(action, pairs, data):
         step = problem_bulk.series_json_step(provider)
         label = "Refreshing selected series.json files"
     elif action == problem_bulk.ACTION_DELETE:
+        trashed, permanent = [], []
+
         def step(path, _source):
             payload, _status = _delete_listed(path)
-            if payload.get("success"):
-                return problem_bulk.OK, None
-            return problem_bulk.FAILED, payload.get("error") or "Delete failed"
+            if not payload.get("success"):
+                return problem_bulk.FAILED, payload.get("error") or "Delete failed"
+            if payload.get("trash_path"):
+                trashed.append(payload["trash_path"])
+            elif payload.get("permanent"):
+                permanent.append(path)
+            return problem_bulk.OK, None
+
+        def finish():
+            # The trash evicts to make room, so a file trashed early in the run
+            # may be gone by its end, and its name taken by a later one.
+            kept = sum(1 for p in set(trashed) if os.path.lexists(p))
+            return {"not_in_trash": len(permanent) + len(trashed) - kept}
 
         label = "Deleting selected Library Health entries"
     elif action == problem_bulk.ACTION_REBUILD:
@@ -432,7 +469,8 @@ def _start_background(action, pairs, data):
             return jsonify({"success": False,
                             "error": "A series.json scan or refresh is already running"}), 409
         holds_scan_lock = True
-    if not problem_bulk.claim(action, len(pairs)):
+    token = problem_bulk.claim(action, len(pairs))
+    if not token:
         if holds_scan_lock:
             _scan_lock.release()
         return busy
@@ -440,7 +478,7 @@ def _start_background(action, pairs, data):
     try:
         op_id = register_operation("problem_files_bulk", label, total=len(pairs))
     except Exception:
-        problem_bulk.release()
+        problem_bulk.release(token)
         if holds_scan_lock:
             _scan_lock.release()
         raise
@@ -454,18 +492,25 @@ def _start_background(action, pairs, data):
         failed = False
         try:
             with app.app_context(), operation_keepalive(op_id):
-                result = problem_bulk.run(action, pairs, step, op_id)
+                result = problem_bulk.run(action, pairs, step, op_id, finish)
             failed = bool(result.get("error"))
         except Exception as e:  # run() swallows; belt and braces
             failed = True
             app_logger.error(f"Library Health selection run crashed: {e}")
         finally:
             complete_operation(op_id, error=failed)
-            problem_bulk.release()
+            problem_bulk.release(token)
             if holds_scan_lock:
                 _scan_lock.release()
 
-    threading.Thread(target=_run, daemon=True, name="problem-files-bulk").start()
+    try:
+        threading.Thread(target=_run, daemon=True, name="problem-files-bulk").start()
+    except Exception:  # no thread, so _run's own finally never gives these back
+        complete_operation(op_id, error=True)
+        problem_bulk.release(token)
+        if holds_scan_lock:
+            _scan_lock.release()
+        raise
     return jsonify({"success": True, "started": True, "op_id": op_id, "total": len(pairs)})
 
 
@@ -517,7 +562,7 @@ def _delete_listed(path):
     size-capped trash and its restore manifest. Needs an application context
     (``helpers/trash.py`` reads ``current_app``).
     """
-    from helpers.library import is_critical_path
+    from helpers.library import is_critical_path, is_path_provably_gone
     from helpers.trash import move_to_trash
     from core.problem_files import (
         RELEASE_FOLDER_CLASSES, SOURCE_EMPTY_FOLDER, SOURCE_UNPACK,
@@ -537,6 +582,11 @@ def _delete_listed(path):
         return {"success": False, "error": "Not a listed problem file"}, 404
 
     if not os.path.exists(path):
+        # An unmounted library looks the same as a deleted file. Clearing the
+        # row then would report a file as deleted that is still on the NAS.
+        if not is_path_provably_gone(path):
+            return {"success": False,
+                    "error": "The file cannot be reached. Is its library mounted?"}, 503
         # Nothing to delete, but the stale entry is still worth clearing.
         clear_problem(path)
         return {"success": True, "trashed": False, "missing": True}, 200
@@ -580,7 +630,15 @@ def _delete_listed(path):
     clear_problem(path)
     if is_folder:
         clear_problems_under(path)
-    return {"success": True, "trashed": result.get("trashed", False)}, 200
+    trashed = result.get("trashed", False)
+    return {
+        "success": True,
+        "trashed": trashed,
+        "trash_path": result.get("path") if trashed else None,
+        # An empty folder is removed outright by design; anything else that did
+        # not reach the trash is a loss the user should hear about.
+        "permanent": not trashed and (is_release or not is_folder),
+    }, 200
 
 
 # ---------------------------------------------------------------------------

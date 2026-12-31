@@ -10,11 +10,9 @@ from core.problem_bulk import FAILED, OK, UNCHANGED
 
 @pytest.fixture(autouse=True)
 def clean_state():
-    problem_bulk.release()
-    problem_bulk.acknowledge()
+    problem_bulk.reset()
     yield
-    problem_bulk.release()
-    problem_bulk.acknowledge()
+    problem_bulk.reset()
 
 
 PAIRS = [("/data/a.cbz", "thumbnail"), ("/data/b.cbz", "integrity"), ("/data/c.cbz", "thumbnail")]
@@ -74,6 +72,22 @@ class TestRun:
         assert problem_bulk.claim("retry", len(PAIRS))
         problem_bulk.run("retry", PAIRS, step)
         assert seen == [0, 1, 2]
+
+    def test_a_finished_run_cannot_release_the_next_ones_slot(self):
+        # run() frees the slot itself, so another run may hold it by the time
+        # the first one's thread gets to its own release.
+        first = problem_bulk.claim("retry", 1)
+        problem_bulk.run("retry", PAIRS[:1], lambda p, s: (OK, None))
+        second = problem_bulk.claim("delete", 2)
+        assert first and second and first != second
+
+        problem_bulk.release(first)
+        assert problem_bulk.status()["running"]["action"] == "delete"
+        assert problem_bulk.request_stop() is True
+        assert problem_bulk.claim("retry", 1) is False
+
+        problem_bulk.release(second)
+        assert problem_bulk.status()["running"] is None
 
     def test_stop_with_nothing_running(self):
         assert problem_bulk.request_stop() is False

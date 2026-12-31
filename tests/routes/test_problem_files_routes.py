@@ -5,7 +5,7 @@ everything inside its views, so the symbols are patched at their real home
 (`core.problem_files.*`), not on the blueprint.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -349,11 +349,9 @@ class TestBulkBackground:
     def clean_state(self):
         from core import problem_bulk
 
-        problem_bulk.release()
-        problem_bulk.acknowledge()
+        problem_bulk.reset()
         yield
-        problem_bulk.release()
-        problem_bulk.acknowledge()
+        problem_bulk.reset()
 
     def _wait(self, client):
         import time
@@ -505,15 +503,73 @@ class TestBulkBackground:
         running = client.get("/api/problem-files/bulk/status").get_json()["running"]
         assert running["action"] == "retry" and running["total"] == 3
 
+    @pytest.mark.parametrize("action,item", [
+        ("retry", {"path": "/data/a.cbz", "source": "thumbnail"}),
+        ("refresh-sj", {"path": "/data/x/series.json", "source": "series-json"}),
+    ])
+    def test_a_thread_that_cannot_start_blocks_nothing(self, client, action, item):
+        from core import problem_bulk
+        from core.series_json_check import _scan_lock
+
+        with patch("routes.problem_files.threading.Thread.start",
+                   side_effect=RuntimeError("can't start new thread")), \
+             patch("core.app_state.complete_operation") as complete, \
+             pytest.raises(RuntimeError):
+            client.post("/api/problem-files/bulk", json={"action": action, "items": [item]})
+        assert complete.call_args.kwargs == {"error": True}
+        assert problem_bulk.status()["running"] is None
+        assert _scan_lock.acquire(blocking=False)
+        _scan_lock.release()
+
+    @patch("routes.problem_files._delete_listed")
+    def test_delete_reports_what_the_trash_did_not_keep(self, delete, client, tmp_path):
+        kept = tmp_path / "kept.cbz"
+        kept.write_bytes(b"x")
+        delete.side_effect = lambda path: ({
+            "/data/kept.cbz": {"success": True, "trash_path": str(kept)},
+            # Evicted by a later file of the same run.
+            "/data/evicted.cbz": {"success": True, "trash_path": str(tmp_path / "gone.cbz")},
+            # Evicted, and its name in the trash taken by kept.cbz.
+            "/data/reused.cbz": {"success": True, "trash_path": str(kept)},
+            "/data/outright.cbz": {"success": True, "trash_path": None, "permanent": True},
+            "/data/empty": {"success": True, "trash_path": None, "permanent": False},
+        }[path], 200)
+        client.post("/api/problem-files/bulk", json={"action": "delete", "items": [
+            {"path": f"/data/{n}", "source": "integrity"}
+            for n in ("evicted.cbz", "reused.cbz", "kept.cbz", "outright.cbz", "empty")
+        ]})
+        result = self._wait(client)
+        assert result["ok"] == 5 and result["not_in_trash"] == 3
+
+    def test_delete_check_measures_only_listed_paths(self, client, tmp_path):
+        listed, other = tmp_path / "a.cbz", tmp_path / "b.cbz"
+        listed.write_bytes(b"x" * 10)
+        other.write_bytes(b"x" * 1000)
+        outlook = {"enabled": True, "max_size": 5, "size": 10, "permanent": True}
+        with patch("core.problem_files.has_problem", side_effect=lambda p: p == str(listed)), \
+             patch("helpers.trash.trash_outlook", return_value=outlook) as measure:
+            resp = client.post("/api/problem-files/bulk/delete-check", json={"items": [
+                {"path": str(listed), "source": "integrity"},
+                {"path": str(listed), "source": "thumbnail"},
+                {"path": str(other), "source": "integrity"},
+            ]})
+        assert resp.get_json() == {"success": True, **outlook}
+        measure.assert_called_once_with([str(listed)])
+        assert listed.exists()
+
+    def test_delete_check_refuses_a_bad_selection(self, client):
+        assert client.post("/api/problem-files/bulk/delete-check",
+                           json={"items": []}).status_code == 400
+
     def test_stop_and_ack(self, client):
         from core import problem_bulk
 
         assert client.post("/api/problem-files/bulk/stop").status_code == 409
-        problem_bulk.claim("retry", 3)
+        token = problem_bulk.claim("retry", 3)
         assert client.post("/api/problem-files/bulk/stop").status_code == 200
         assert client.get("/api/problem-files/bulk/status").get_json()["running"]["stopping"] is True
 
-        problem_bulk.release()
+        problem_bulk.release(token)
         problem_bulk.run("retry", [("/data/a.cbz", "thumbnail")],
                          lambda p, s: (problem_bulk.OK, None))
         assert client.get("/api/problem-files/bulk/status").get_json()["result"]["ok"] == 1
@@ -555,14 +611,38 @@ class TestDelete:
 
     @patch("core.problem_files.has_problem", return_value=True)
     @patch("core.problem_files.clear_problem", return_value=1)
+    @patch("helpers.library.is_path_provably_gone", return_value=True)
     @patch("os.path.exists", return_value=False)
     def test_an_already_missing_file_just_clears_the_entry(
-        self, _exists, mock_clear, _has, client
+        self, _exists, _gone, mock_clear, _has, client
     ):
         resp = client.post("/api/problem-files/delete", json={"path": "/data/gone.cbz"})
         assert resp.status_code == 200
         assert resp.get_json()["missing"] is True
         mock_clear.assert_called_once_with("/data/gone.cbz")
+
+    @pytest.mark.parametrize("mounted", [True, False])
+    @patch("core.problem_files.has_problem", return_value=True)
+    @patch("core.problem_files.clear_problem", return_value=1)
+    def test_an_unreachable_file_is_not_reported_as_deleted(
+        self, mock_clear, _has, mounted, client, tmp_path
+    ):
+        """An empty library root is an unmounted one: the file is still on the
+        NAS, so its entry must stay listed."""
+        root = tmp_path / "library"  # tmp_path itself holds the test database
+        root.mkdir()
+        if mounted:
+            (root / "Other").mkdir()
+        path = str(root / "Batman" / "Batman 001.cbz")
+        with patch("helpers.library.get_library_roots", return_value=[str(root)]):
+            resp = client.post("/api/problem-files/delete", json={"path": path})
+        if mounted:
+            assert resp.status_code == 200
+            mock_clear.assert_called_once_with(path)
+        else:
+            assert resp.status_code == 503
+            assert resp.get_json()["success"] is False
+            mock_clear.assert_not_called()
 
     def test_missing_path_is_rejected(self, client):
         resp = client.post("/api/problem-files/delete", json={})
@@ -1022,18 +1102,36 @@ class TestRebuildListed:
 
         f = tmp_path / name
         f.write_bytes(b"x")
-        done = MagicMock(returncode=returncode)
         with patch("core.problem_files.has_problem", return_value=listed), \
              patch("helpers.library.is_critical_path", return_value=False), \
              patch("core.problem_files.get_problem",
                    side_effect=lambda p, s: rows.get(s)), \
-             patch("subprocess.run", return_value=done) as run:
+             patch("cbz_ops.rebuild_process.run_rebuild", return_value=returncode) as run:
             return _rebuild_listed(str(f), problem_files.SOURCE_INTEGRITY), run, str(f)
 
     def test_a_cleared_row_is_fixed(self, tmp_path):
         (outcome, reason), run, path = self._run(tmp_path, 0, {})
         assert (outcome, reason) == ("ok", None)
-        assert run.call_args.args[0][-3:] == ["-m", "cbz_ops.single_file", path]
+        assert run.call_args.args == (path,)
+
+    @pytest.mark.parametrize("name", ["a.cb7", "a.cbr", "a.rar", "A.CBZ"])
+    def test_everything_the_rows_button_converts_is_accepted(self, tmp_path, name):
+        (outcome, _r), run, _p = self._run(tmp_path, 0, {}, name=name)
+        assert outcome == "ok" and run.called
+
+    def test_a_rebuild_that_was_given_up_on_is_a_failure(self, tmp_path):
+        from cbz_ops.rebuild_process import RebuildInterrupted
+        from core import problem_files
+        from routes.problem_files import _rebuild_listed
+
+        f = tmp_path / "a.cbz"
+        f.write_bytes(b"x")
+        with patch("core.problem_files.has_problem", return_value=True), \
+             patch("helpers.library.is_critical_path", return_value=False), \
+             patch("cbz_ops.rebuild_process.run_rebuild",
+                   side_effect=RebuildInterrupted("Timed out; the file was left as it was")):
+            assert _rebuild_listed(str(f), problem_files.SOURCE_INTEGRITY) == (
+                "failed", "Timed out; the file was left as it was")
 
     def test_a_failed_rebuild_reports_its_own_message(self, tmp_path):
         from core import problem_files
