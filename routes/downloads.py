@@ -32,6 +32,7 @@ from models.getcomics import (
     score_getcomics_result,
     accept_result,
     better_fallback,
+    rank_fallbacks,
     get_series_alias_list,
     select_download_url,
     PROVIDER_LABELS,
@@ -349,8 +350,9 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
     # request thread (multi-minute hangs). Count only series we actually simulate.
     from core.download_utils import issue_number_to_int, issue_release_date
     simulated_series = 0
-    # Ranges the simulation would download, keyed by series name — used to skip
-    # subsequent issues a range pack covers, mirroring scheduled_getcomics_download.
+    # Ranges the simulation would download, keyed by series id (two series can
+    # share a name) — used to skip subsequent issues a range pack covers,
+    # mirroring scheduled_getcomics_download.
     downloaded_ranges = {}
     for series in mapped_series:
         sid = series["id"]
@@ -410,7 +412,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
             # once and skips the rest) instead of re-searching every issue.
             issue_int = issue_number_to_int(issue_num)
             if issue_int is not None and any(
-                rs <= issue_int <= re_ for rs, re_ in downloaded_ranges.get(series_name, [])
+                rs <= issue_int <= re_ for rs, re_ in downloaded_ranges.get(sid, [])
             ):
                 continue
 
@@ -452,6 +454,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                 continue
 
             results = search_getcomics_for_issue(
+                publisher_name=publisher_name, include_unresolved_packs=packs_allowed,
                 series_name=series_name,
                 issue_num=issue_num,
                 issue_year=issue_year,
@@ -483,6 +486,7 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
 
             best_accept = None
             best_fallback = None
+            fallbacks = []
             single_found = False
             scored_results = []
 
@@ -510,16 +514,39 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                     single_found = True
                 elif decision == "FALLBACK":
                     best_fallback = better_fallback(best_fallback, result, score)
+                    fallbacks.append((result, score))
 
-            chosen = best_accept or best_fallback
-            if chosen:
-                best_result, best_score = chosen
+            candidates = [best_accept] if best_accept else rank_fallbacks(fallbacks)
+            if candidates:
                 tier = "direct match" if best_accept else "range fallback"
-                # Only the part of a split post that holds this issue would be
-                # downloaded (mirrors scheduled_getcomics_download).
-                parts = select_parts_for_issue(
-                    get_result_parts(best_result), issue_num, series_name)
-                if not packs_allowed and any(is_pack_download(p, tier) for p in parts):
+                priority_str = get_setting("DOWNLOAD_PROVIDER_PRIORITY")
+                first_attempt = None
+                for best_result, best_score in candidates:
+                    # Only the part of a split post that holds this issue would be
+                    # downloaded, and an unusable fallback gives way to the next
+                    # (mirrors scheduled_getcomics_download). The sweep's hold on
+                    # a recently queued pack is not applied, like its issue stamps.
+                    parts = select_parts_for_issue(
+                        get_result_parts(best_result), issue_num, series_name)
+                    pack_skipped = not packs_allowed and any(
+                        is_pack_download(p, tier) for p in parts)
+                    download_url = None
+                    for part in parts:
+                        (_primary_provider, download_url), _fallback_urls = select_download_url(
+                            part["links"], priority_str)
+                        if download_url:
+                            break
+                    if download_url and not pack_skipped:
+                        break
+                    if first_attempt is None:
+                        first_attempt = (best_result, best_score, parts,
+                                         pack_skipped, download_url)
+                else:
+                    (best_result, best_score, parts,
+                     pack_skipped, download_url) = first_attempt
+                if not best_accept:
+                    best_fallback = (best_result, best_score)
+                if pack_skipped:
                     simulation_results.append({
                         "series": series_name, "issue": issue_num, "issue_year": issue_year,
                         "series_volume": series_volume, "search_context": search_context,
@@ -557,24 +584,17 @@ def _run_wanted_simulation(limit, target_series_id, target_series_name):
                         "all_results": scored_results, "status": "no_part_matched",
                     })
                     continue
-                priority_str = get_setting("DOWNLOAD_PROVIDER_PRIORITY")
-                download_url = None
-                for part in parts:
-                    (_primary_provider, download_url), _fallback_urls = select_download_url(
-                        part["links"], priority_str)
-                    if download_url:
-                        break
                 # Record the range the sim would download so later issues it
                 # covers are skipped. Of a split post only the chosen parts' own
                 # ranges would be downloaded -- its title range is the whole post.
                 if any(p["label"] is not None for p in parts):
-                    downloaded_ranges.setdefault(series_name, []).extend(
+                    downloaded_ranges.setdefault(sid, []).extend(
                         p["issue_range"] for p in parts if p.get("issue_range"))
                 elif tier == "range fallback":
                     import re
                     rmatch = re.search(r'#(\d+)\s*[-–]\s*(\d+)', best_result.get("title", ""))
                     if rmatch:
-                        downloaded_ranges.setdefault(series_name, []).append(
+                        downloaded_ranges.setdefault(sid, []).append(
                             (int(rmatch.group(1)), int(rmatch.group(2)))
                         )
 

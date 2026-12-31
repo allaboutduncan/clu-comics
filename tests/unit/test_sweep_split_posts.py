@@ -50,6 +50,16 @@ def test_links_come_from_the_selected_part(func_node):
     )
 
 
+def test_sweep_resolves_each_search_result_without_a_cross_issue_cache(func_node):
+    # A resolver can omit a labelled part with no supported provider even
+    # though every *returned* part has valid links. The next independently
+    # searched issue needs its own resolution to find a recovered part.
+    (select,) = _calls_named(func_node, "select_parts_for_issue")
+    resolver = select.args[0]
+    assert ast.unparse(resolver) == "get_result_parts(best_result)"
+
+
+
 def test_sweep_never_reads_a_post_page_wide(func_node):
     assert not _calls_named(func_node, "get_download_links"), (
         "get_download_links returns only a split post's first part"

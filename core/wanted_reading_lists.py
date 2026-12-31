@@ -24,7 +24,8 @@ Two things this deliberately does NOT reuse:
   Metron importer writes a volume *number*; ComicVine writes NULL. Feeding a
   year to ``score_getcomics_result(series_volume=...)`` would fail the volume
   check against every result, so work items carry ``series_volume=None`` and
-  let ``series_year`` carry the year.
+  let ``series_year`` carry the year the volume began, when the row knows it
+  (:func:`range_volume_year`).
 """
 
 from datetime import date, datetime, timedelta
@@ -90,12 +91,14 @@ def reading_list_wanted_rows():
             SELECT e.id             AS entry_id,
                    e.series         AS series,
                    e.issue_number   AS issue_number,
+                   e.volume         AS volume,
                    e.year           AS year,
                    e.issue_year     AS issue_year,
                    e.metron_id      AS metron_id,
                    e.last_queued_at AS last_queued_at,
                    rl.id            AS reading_list_id,
-                   rl.name          AS reading_list_name
+                   rl.name          AS reading_list_name,
+                   rl.source        AS reading_list_source
             FROM reading_list_entries e
             JOIN reading_lists rl ON rl.id = e.reading_list_id
             WHERE COALESCE(rl.track_wanted, 0) = 1
@@ -189,6 +192,34 @@ def get_reading_list_wanted_items(released_only=False, today=None):
     return out
 
 
+def range_volume_year(row):
+    """The year this entry's volume began, or None when the row cannot say.
+
+    The GetComics sweep searches and scores with this year and keys a
+    reading-list entry's range skip by it, so a wrong one rejects the right
+    volume's pack or lets one volume's pack hide an entry of another. ``year``
+    is that start year only in a list imported from Metron or ComicVine; in a
+    CBL (uploaded or from GitHub) it is the issue's own year, and two volumes
+    of one series overlap in the year one ends and the next begins. There only
+    a ``volume`` that is a year (CBL's ``<Volume>``) will do. A Metron or
+    ComicVine row's ``volume`` is never a start year (Metron stores an ordinal,
+    and a ComicVine arc imported before #563 the ComicVine volume id), so only
+    its ``year`` is read.
+    """
+    try:
+        from core.reading_list_sync import (
+            COMICVINE_ARC, METRON_ARC, METRON_LIST, parse_source,
+        )
+        from models.cbl import CBLLoader
+
+        kind, _ = parse_source(row.get("reading_list_source"))
+        if kind in (METRON_LIST, METRON_ARC, COMICVINE_ARC):
+            return CBLLoader.entry_year_hints({"volume": row.get("year")})[0]
+        return CBLLoader.entry_year_hints({"volume": row.get("volume")})[0]
+    except Exception:
+        return None
+
+
 def build_reading_list_work_items(existing=(), today=None,
                                   cooldown_days=QUEUE_COOLDOWN_DAYS, now=None):
     """Work items for the GetComics sweep, in the shape its search body reads.
@@ -235,6 +266,7 @@ def build_reading_list_work_items(existing=(), today=None,
         taken.add(key)
 
         series_name = row["series"]
+        volume_year = range_volume_year(row)
         items.append({
             "source": "reading_list",
             "entry_id": row["entry_id"],
@@ -243,9 +275,11 @@ def build_reading_list_work_items(existing=(), today=None,
             "series_name": series_name,
             "issue_num": str(row["issue_number"]).strip(),
             "issue_year": row["search_year"],
-            "series_year": row.get("year"),
+            # Not row["year"]: in a CBL that is the issue's own year.
+            "series_year": volume_year,
             # Not row["volume"] -- see the module docstring.
             "series_volume": None,
+            "range_volume_year": volume_year,
             "publisher_name": None,
             "series_aliases": _aliases(series_name),
             # No cover_date, so the proactive scrape-index refresh no-ops.

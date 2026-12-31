@@ -124,7 +124,7 @@ class TestGetComicsSweep:
         overwrite the no-results miss."""
         no_match = [
             n for n in ast.walk(self.fn)
-            if isinstance(n, ast.If) and ast.unparse(n.test) == "chosen"
+            if isinstance(n, ast.If) and ast.unparse(n.test) == "candidates"
         ]
         assert len(no_match) == 1
         orelse = no_match[0].orelse

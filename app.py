@@ -1324,6 +1324,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             update_last_getcomics_run,
             get_manual_status_for_series,
             get_wanted_queue_stamps,
+            get_recently_queued_packs,
+            mark_pack_queued,
         )
         # One cooldown serves both work-item sources; two would be two knobs
         # that mean the same thing.
@@ -1339,6 +1341,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             score_getcomics_result,
             accept_result,
             better_fallback,
+            rank_fallbacks,
+            pack_queue_key,
             get_series_alias_list,
             select_download_url,
             PROVIDER_LABELS,
@@ -1423,6 +1427,15 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
         # in its place -- the "Download Packs" setting, off by default.
         packs_allowed = is_download_packs_enabled()
 
+        # Packs an earlier run queued within the cooldown. Only the issue that
+        # queued a pack is stamped, so without this one that never lands is
+        # queued again each night for the next issue it covers. Ignored on a
+        # scoped run, like the issue stamps below.
+        held_packs = (
+            get_recently_queued_packs(QUEUE_COOLDOWN_DAYS)
+            if only_series_id is None else set()
+        )
+
         # Get all mapped series
         mapped_series = get_all_mapped_series()
 
@@ -1434,8 +1447,13 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 run.set_scope(mapped_series[0].get("name"))
 
         # Track downloaded ranges per series to avoid re-downloading the same range
-        # Format: {series_name: [(start_issue, end_issue), ...]}
-        downloaded_ranges: dict[str, list[tuple[int, int]]] = {}
+        # Format: {series_id: [(start_issue, end_issue), ...]}. Not by name: two
+        # volumes can share one ("Supergirl" Vol. 4 and Vol. 7). A reading-list
+        # item has no series id, so it is keyed by its name and the year its
+        # volume began; one without that year keeps no ranges, and a second
+        # entry that resolves to the same file in this run is caught by
+        # queued_download_urls below.
+        downloaded_ranges: dict[int | tuple, list[tuple[int, int]]] = {}
 
         # Safety net, not a substitute for correct link resolution: the same
         # download URL queued once per wanted issue is how 20 Star Wars issues
@@ -1619,6 +1637,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
             # unbound name there would raise inside the handler itself, aborting
             # the whole run instead of skipping one issue.
             series_name = item["series_name"]
+            # See downloaded_ranges above.
+            range_key = item.get("series_id") or (
+                ("rl", series_name, item["range_volume_year"])
+                if item.get("range_volume_year") else None)
             issue_num = item["issue_num"]
             issue_year = item["issue_year"]
             series_year = item["series_year"]
@@ -1638,7 +1660,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 # in those cases issue_number_to_int returns None and we skip the
                 # numeric range check rather than aborting the whole run.
                 issue_int = issue_number_to_int(issue_num)
-                series_ranges = downloaded_ranges.get(series_name, [])
+                series_ranges = downloaded_ranges.get(range_key, []) if range_key else []
                 skip_for_range = False
                 if issue_int is not None:
                     for r_start, r_end in series_ranges:
@@ -1648,6 +1670,8 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             break
                 if skip_for_range:
                     run.count(download_runs.COUNT_RANGE)
+                    # A title or part label is only a same-run hint, not a
+                    # receipt for the other issues in the archive.
                     continue
 
                 # Search GetComics for this issue
@@ -1745,9 +1769,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 if handled_by_pre_source:
                     continue
 
-                # Track queue count so we can tell whether GetComics queued
-                # anything for this issue (used by the fallback sources below).
+                # The cap counts real queue submissions. A duplicate is handled
+                # for routing purposes without consuming a slot or a pack stamp.
                 gc_count_before = download_count
+                gc_duplicate = False
 
                 results = search_getcomics_for_issue(
                     series_name=series_name,
@@ -1755,6 +1780,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     issue_year=issue_year,
                     series_volume=series_volume,
                     series_year=series_year,  # Pass volume_year to help find correct series edition
+                    publisher_name=publisher_name, include_unresolved_packs=packs_allowed,
                     search_variants=search_variants,
                     series_aliases=series_aliases,
                     collected_series=collected_series,
@@ -1800,6 +1826,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                 # Two-tier: ACCEPT (direct match) beats FALLBACK (range pack).
                 best_accept = None   # (result, score) for best ACCEPT
                 best_fallback = None   # (result, score) for best FALLBACK
+                fallbacks = []   # every FALLBACK, for when the best is unusable
                 single_found = False
                 scored_results = []
 
@@ -1833,6 +1860,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                         single_found = True
                     elif decision == "FALLBACK":
                         best_fallback = better_fallback(best_fallback, result, score)
+                        fallbacks.append((result, score))
 
                 # Refine with year when multiple ACCEPT matches are ambiguous.
                 # Example: "Lobo 2" returns multiple Lobo volumes; "Lobo 2 2026"
@@ -1893,36 +1921,56 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             f"Refinement did not improve match — keeping original best ACCEPT {search_context}"
                         )
 
-                chosen = best_accept or best_fallback
-                if chosen:
-                    best_result, best_score = chosen
+                candidates = [best_accept] if best_accept else rank_fallbacks(fallbacks)
+                if candidates:
                     tier = "direct match" if best_accept else "range fallback"
-                    app_logger.info(
-                        f"Found match for {series_name} #{issue_num} ({tier}, score={best_score}): {best_result['title']} {search_context}"
-                    )
-
-                    # Get download links. Of a post split into several
-                    # downloads, only the part holding this issue is taken
-                    # (#542) -- the rest can be dozens of other issues.
-                    parts = select_parts_for_issue(
-                        get_result_parts(best_result), issue_num, series_name
-                    )
-                    # A pack holds more than this issue: a range post, or a
-                    # range part of a split post. Only taken when the user
-                    # turned Download Packs on.
-                    pack_skipped = not packs_allowed and any(
-                        is_pack_download(part, tier) for part in parts
-                    )
-
                     # Use config-driven provider priority
                     priority_str = get_setting("DOWNLOAD_PROVIDER_PRIORITY")
-                    downloads = []  # (part, provider, url, fallback_urls)
-                    for part in parts:
-                        (primary_provider, download_url), fallback_urls = select_download_url(
-                            part["links"], priority_str
+                    first_attempt = None
+                    for best_result, best_score in candidates:
+                        app_logger.info(
+                            f"Found match for {series_name} #{issue_num} ({tier}, score={best_score}): {best_result['title']} {search_context}"
                         )
-                        if download_url:
-                            downloads.append((part, primary_provider, download_url, fallback_urls))
+
+                        # Get download links. Of a post split into several
+                        # downloads, only the part holding this issue is taken
+                        # (#542) -- the rest can be dozens of other issues.
+                        parts = select_parts_for_issue(
+                            get_result_parts(best_result), issue_num, series_name
+                        )
+                        # A pack holds more than this issue: a range post, or a
+                        # range part of a split post. Only taken when the user
+                        # turned Download Packs on.
+                        pack_skipped = not packs_allowed and any(
+                            is_pack_download(part, tier) for part in parts
+                        )
+                        pack_held = any(
+                            is_pack_download(part, tier)
+                            and pack_queue_key(best_result, part) in held_packs
+                            for part in parts
+                        )
+
+                        downloads = []  # (part, provider, url, fallback_urls)
+                        for part in parts:
+                            (primary_provider, download_url), fallback_urls = select_download_url(
+                                part["links"], priority_str
+                            )
+                            if download_url:
+                                downloads.append((part, primary_provider, download_url, fallback_urls))
+
+                        if downloads and not pack_skipped and not pack_held:
+                            break
+                        # A deleted post, one without this issue, or a pack that
+                        # may not be taken: the next fallback may still do.
+                        if first_attempt is None:
+                            first_attempt = (best_result, best_score, parts,
+                                             pack_skipped, pack_held, downloads)
+                    else:
+                        # None was usable: report on the best match.
+                        (best_result, best_score, parts,
+                         pack_skipped, pack_held, downloads) = first_attempt
+                    if not best_accept:
+                        best_fallback = (best_result, best_score)
                     download_url = downloads[0][2] if downloads else None
 
                     if pack_skipped:
@@ -1959,6 +2007,27 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                                 },
                                 "all_results": scored_results,
                                 "status": "pack_skipped",
+                            })
+                    elif pack_held:
+                        app_logger.info(
+                            f"Not queuing pack {best_result['title']} again for "
+                            f"{series_name} #{issue_num}: queued within the last "
+                            f"{QUEUE_COOLDOWN_DAYS} days {search_context}"
+                        )
+                        gc_miss = (
+                            download_runs.OUTCOME_PACK_HELD, best_result.get("title", "")
+                        )
+                        if dry_run:
+                            simulation_results.append({
+                                "series": series_name,
+                                "issue": issue_num,
+                                "issue_year": issue_year,
+                                "series_volume": series_volume,
+                                "search_context": search_context,
+                                "best_accept": None,
+                                "best_fallback": None,
+                                "all_results": scored_results,
+                                "status": "pack_held",
                             })
                     elif not parts:
                         app_logger.warning(
@@ -2039,15 +2108,10 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                     elif downloads:
                         for part, primary_provider, download_url, fallback_urls in downloads:
                             # Already queued this exact file for an earlier issue.
-                            # Counted as a download and still stamped below: this
-                            # issue's file IS coming, so sending it on to the
-                            # lower-priority sources (which `download_count ==
-                            # gc_count_before` below decides) would be the
-                            # opposite of de-duplicating.
                             claimed_by = queued_download_urls.get(download_url)
                             if claimed_by:
-                                download_count += 1
-                                app_logger.warning(
+                                gc_duplicate = True
+                                app_logger.debug(
                                     f"Skipping duplicate download for {series_name} "
                                     f"#{issue_num}: same file already queued for "
                                     f"{claimed_by} ({download_url}) {search_context}"
@@ -2112,10 +2176,18 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             run.flush()
                             download_queue.put(task)
                             queued_download_urls[download_url] = f"{series_name} #{issue_num}"
+                            if is_pack_download(part, tier):
+                                mark_pack_queued(pack_queue_key(best_result, part))
 
                             download_count += 1
                             app_logger.info(f"Queued download for {series_name} #{issue_num}: {filename} {search_context}")
-                        _mark_queued(item)
+                        # A real submission is stamped. Retain the existing
+                        # stamp for an individually matched duplicate, but a
+                        # duplicate pack does not prove it contains this issue.
+                        if download_count > gc_count_before or not any(
+                            is_pack_download(part, tier) for part, *_ in downloads
+                        ):
+                            _mark_queued(item)
 
                         # Record the downloaded range to skip subsequent issues it
                         # covers. Of a split post only the parts' own ranges were
@@ -2130,9 +2202,11 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
                             range_match = re.search(r'#(\d+)\s*[-–]\s*(\d+)', title)
                             if range_match:
                                 recorded = [(int(range_match.group(1)), int(range_match.group(2)))]
-                        for r_start, r_end in recorded:
-                            downloaded_ranges.setdefault(series_name, []).append((r_start, r_end))
-                            app_logger.info(f"Recorded range #{r_start}-{r_end} for {series_name} to skip subsequent issues")
+                        if range_key:
+                            for r_start, r_end in recorded:
+                                downloaded_ranges.setdefault(range_key, []).append((r_start, r_end))
+                                app_logger.info(f"Recorded range #{r_start}-{r_end} for {series_name} "
+                                                f"to skip subsequent issues")
                     else:
                         app_logger.warning(
                             f"No download link found for: {best_result['title']} {search_context}"
@@ -2182,7 +2256,7 @@ def scheduled_getcomics_download(dry_run=False, only_series_id=None, op_id=None,
 
                 # Fallback sources: GetComics queued nothing for this issue,
                 # so try each lower-priority source before moving on.
-                if not dry_run and download_count == gc_count_before:
+                if not dry_run and download_count == gc_count_before and not gc_duplicate:
                     for src_name, src_label, src_try in post_sources:
                         u = src_try(
                             series_name, issue_num,

@@ -64,6 +64,8 @@ OUTCOME_NO_RESULTS = "no_results"
 OUTCOME_NO_MATCH = "no_match"
 OUTCOME_NO_PART = "no_part_matched"
 OUTCOME_PACK_SKIPPED = "pack_skipped"
+# The only pack found was queued within the cooldown and has not landed.
+OUTCOME_PACK_HELD = "pack_held"
 OUTCOME_NO_LINK = "no_link"
 OUTCOME_ERROR = "error"
 # The search itself could not be completed (HTTP 429, a 5xx, a timeout). Not a

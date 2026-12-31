@@ -819,6 +819,18 @@ def _init_db_locked():
             )
         """)
 
+        # When the sweep last queued a pack, by models.getcomics.pack_queue_key.
+        # A pack is found for every issue in its range, and only the issue that
+        # queued it is stamped above, so one that never lands was queued again
+        # each night for the next issue (#558). Holding the pack, not the
+        # issues, leaves them free to be found as single issues.
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS pack_queue_log (
+                pack_key TEXT PRIMARY KEY,
+                last_queued_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         # What the Metron refresh sweep (core/credit_backfill.py) last learned
         # about an issue: the record's `modified` it looked at, and when. A
         # record edit that changes nothing ComicInfo carries leaves the file
@@ -13341,6 +13353,57 @@ def get_wanted_queue_stamps(series_id):
     except Exception as e:
         app_logger.error(f"Failed to read wanted_queue_log: {e}")
         return {}
+
+
+def mark_pack_queued(pack_key):
+    """Remember that the sweep has just queued this pack.
+
+    Never raises: failing to record it must not abort a queued download.
+    """
+    if not pack_key:
+        return False
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return False
+        try:
+            conn.execute(
+                "INSERT INTO pack_queue_log (pack_key, last_queued_at) "
+                "VALUES (?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(pack_key) DO UPDATE SET last_queued_at = CURRENT_TIMESTAMP",
+                (str(pack_key),),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except Exception as e:
+        app_logger.error(f"Failed to stamp pack_queue_log: {e}")
+        return False
+
+
+def get_recently_queued_packs(days):
+    """The keys of the packs queued in the last ``days`` days.
+
+    Returns an empty set on failure: a hold we cannot read must not keep a
+    pack back.
+    """
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return set()
+        try:
+            rows = conn.execute(
+                "SELECT pack_key FROM pack_queue_log "
+                "WHERE last_queued_at > datetime('now', ?)",
+                (f"-{int(days)} days",),
+            ).fetchall()
+            return {r[0] for r in rows}
+        finally:
+            conn.close()
+    except Exception as e:
+        app_logger.error(f"Failed to read pack_queue_log: {e}")
+        return set()
 
 
 def clear_wanted_queue_stamp(series_id, issue_number):

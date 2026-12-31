@@ -6,7 +6,7 @@ Fix 8: the simulation must skip issues covered by a range pack it would download
        mirroring the real scheduled_getcomics_download.
 """
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 def _series(i):
@@ -70,6 +70,54 @@ def test_simulation_skips_issues_covered_by_range():
     # Issue 1 resolves to a range pack (#1-3); issues 2 and 3 are covered by it
     # and must not be searched again.
     assert searched == ["1"]
+
+
+def _run_same_name_sim(order):
+    """Two mapped series both named "Supergirl" (Vol. 4, id 4, and Vol. 7,
+    id 7), both missing #21. Vol. 4's search finds a #1-80 pack; Vol. 7's a
+    single issue. Returns the (volume, issue) pairs searched."""
+    import routes.downloads as dl
+
+    series = {
+        4: {"id": 4, "name": "Supergirl", "mapped_path": "/data/Supergirl4",
+            "monitored": 1, "volume": 4, "volume_year": 1996,
+            "year_began": 1996, "publisher_name": "DC"},
+        7: {"id": 7, "name": "Supergirl", "mapped_path": "/data/Supergirl7",
+            "monitored": 1, "volume": 7, "volume_year": 2016,
+            "year_began": 2016, "publisher_name": "DC"},
+    }
+    searched = []
+
+    def fake_search(**kw):
+        searched.append((kw["series_volume"], kw["issue_num"]))
+        if kw["series_volume"] == 4:
+            return [{"title": "Supergirl Vol. 4 #1-80", "link": "http://x/4", "download_url": ""}]
+        return [{"title": "Supergirl Vol. 7 #21", "link": "http://x/7", "download_url": ""}]
+
+    with patch("routes.downloads.get_all_mapped_series",
+               return_value=[series[i] for i in order]), \
+         patch("routes.downloads.get_issues_for_series",
+               return_value=[{"number": "21", "store_date": "2018-01-01"}]), \
+         patch("routes.downloads.get_manual_status_for_series", return_value={}), \
+         patch("routes.downloads.get_series_alias_list", return_value=[]), \
+         patch("routes.downloads.match_issues_to_collection", return_value={}), \
+         patch("routes.downloads.search_getcomics_for_issue", side_effect=fake_search), \
+         patch("routes.downloads.score_getcomics_result", return_value=(39, True, True)), \
+         patch("routes.downloads.accept_result", return_value="FALLBACK"), \
+         patch("routes.downloads.get_result_parts",
+               return_value=[{"label": None, "links": {}}]), \
+         patch("routes.downloads.select_download_url", return_value=(("pixeldrain", None), [])), \
+         patch("core.config.is_download_packs_enabled", return_value=True), \
+         patch("models.usenet.usenet_enabled_and_configured", return_value=False):
+        dl._run_wanted_simulation(limit=10, target_series_id=None, target_series_name=None)
+    return searched
+
+
+def test_simulation_keeps_ranges_per_series_not_per_name():
+    """Vol. 4's pack covers Vol. 4 #21 only: Vol. 7 #21 is still searched,
+    whichever series comes first."""
+    assert _run_same_name_sim([4, 7]) == [(4, "21"), (7, "21")]
+    assert _run_same_name_sim([7, 4]) == [(7, "21"), (4, "21")]
 
 
 def test_simulation_skips_only_the_range_of_the_part_it_picks():
@@ -301,3 +349,149 @@ def test_simulation_still_reports_a_real_empty_search():
     assert row["status"] == "no_results"
     assert row["search_failure"] is None
 
+
+# #558: a range pack the scrape index holds is used for an issue in the middle
+# of its range. These run the real search_getcomics_for_issue (GetComics itself
+# is mocked) so the simulation's own range bookkeeping sees what it returns.
+SUPERGIRL_PACK = {
+    "title": "Supergirl Vol. 4 #1 – 80 + Annuals (1996-2003)",
+    "url": "https://getcomics.org/dc/supergirl-vol-4-1-80-annuals-1996-2003/",
+    "issue_range": "(1, 80)",
+    "download_url": "https://getcomics.org/dls/pack",
+}
+
+
+PACK_PAGE_HTML = """
+<html><head><title>Supergirl Vol. 4 #1 – 80 + Annuals (1996-2003) – GetComics</title></head>
+<body><section class="post-contents">
+  <div class="aio-pulse"><a href="https://getcomics.org/dls/pack" title="PIXELDRAIN">PIXELDRAIN</a></div>
+</section></body></html>"""
+
+
+def _simulate_supergirl(issue_numbers, live=None, cooldown=0, packs=True):
+    """Simulate Supergirl Vol. 4 with the pack only in the scrape index.
+    Returns (live queries asked, simulation rows)."""
+    import contextlib
+    import routes.downloads as dl
+    import models.getcomics as gc
+
+    series = {"id": 1, "name": "Supergirl", "mapped_path": "/data/Supergirl",
+              "monitored": 1, "volume": 4, "volume_year": 1996,
+              "year_began": 1996, "publisher_name": "DC"}
+    issues = [{"number": n, "store_date": "1998-01-01"} for n in issue_numbers]
+    asked = []
+
+    def search(query, max_pages=1):
+        asked.append(query)
+        return gc.SearchResults(live(query) if live else [])
+
+    with contextlib.ExitStack() as stack:
+        for target, value in [
+            ("routes.downloads.get_all_mapped_series", [series]),
+            ("routes.downloads.get_issues_for_series", issues),
+            ("routes.downloads.get_manual_status_for_series", {}),
+            ("routes.downloads.get_series_alias_list", []),
+            ("routes.downloads.match_issues_to_collection", {}),
+            ("models.usenet.usenet_enabled_and_configured", False),
+            ("core.config.is_download_packs_enabled", packs),
+            ("models.getcomics.lookup_series_urls", []),
+            ("models.getcomics.search_scrape_index", [SUPERGIRL_PACK]),
+            ("models.getcomics.provider_cooldown_remaining", cooldown),
+        ]:
+            stack.enter_context(patch(target, return_value=value))
+        stack.enter_context(patch("models.getcomics.index_live_results"))
+        stack.enter_context(patch("models.getcomics.time.sleep"))
+        # The post page the pack's download link is read from.
+        page = MagicMock(status_code=200, text=PACK_PAGE_HTML)
+        scraper = stack.enter_context(patch("models.getcomics.scraper"))
+        scraper.get.return_value = page
+        stack.enter_context(patch("models.getcomics._make_scraper", return_value=scraper))
+        if not cooldown:
+            stack.enter_context(patch("models.getcomics.search_getcomics", side_effect=search))
+        rows = dl._run_wanted_simulation(limit=10, target_series_id=None,
+                                         target_series_name=None)
+    return asked, rows
+
+
+def test_simulation_takes_the_pack_once_for_two_mid_range_issues():
+    """The concern on #558: the same pack must not be taken again for a
+    second issue it holds. #20 takes it; #40 is covered and not searched."""
+    asked, rows = _simulate_supergirl(["20", "40"])
+    assert [r["issue"] for r in rows] == ["20"]
+    assert rows[0]["status"] == "match_found"
+    assert rows[0]["best_fallback"]["result"]["title"] == SUPERGIRL_PACK["title"]
+    assert asked and all(q.endswith(" 20") for q in asked)
+
+
+def test_simulation_records_a_rate_limited_search_not_the_pack():
+    """During the 429 stand-down the live search does not run: the issue is
+    a failed search to retry, not a pack download (#914)."""
+    _, rows = _simulate_supergirl(["20"], cooldown=120)
+    (row,) = rows
+    assert row["status"] == "search_failed"
+    assert row["best_fallback"] is None and row["best_accept"] is None
+    assert "429" in row["search_failure"]
+
+
+def test_simulation_does_not_fetch_index_pack_parts_when_packs_are_off():
+    with patch("routes.downloads.get_result_parts") as parts:
+        asked, rows = _simulate_supergirl(["20", "40"], packs=False)
+    assert asked and [r["issue"] for r in rows] == ["20", "40"]
+    parts.assert_not_called()
+    assert all(not r["best_accept"] and not r["best_fallback"] for r in rows)
+
+
+def _simulate_fallbacks(results, parts_by_link, packs=True):
+    """Simulate one issue whose search returns ``results`` as FALLBACKs."""
+    import routes.downloads as dl
+
+    scores = {r["title"]: r["score"] for r in results}
+    with patch("routes.downloads.get_all_mapped_series", return_value=[_series(1)]), \
+         patch("routes.downloads.get_issues_for_series",
+               return_value=[{"number": "11", "store_date": "2020-01-01"}]), \
+         patch("routes.downloads.get_manual_status_for_series", return_value={}), \
+         patch("routes.downloads.get_series_alias_list", return_value=[]), \
+         patch("routes.downloads.match_issues_to_collection", return_value={}), \
+         patch("routes.downloads.search_getcomics_for_issue", return_value=results), \
+         patch("routes.downloads.score_getcomics_result",
+               side_effect=lambda title, *a, **k: (scores[title], True, True)), \
+         patch("routes.downloads.get_result_parts",
+               side_effect=lambda r: parts_by_link[r["link"]]), \
+         patch("routes.downloads.get_setting", return_value="pixeldrain"), \
+         patch("core.config.is_download_packs_enabled", return_value=packs), \
+         patch("models.usenet.usenet_enabled_and_configured", return_value=False):
+        (row,) = dl._run_wanted_simulation(limit=1, target_series_id=None,
+                                           target_series_name=None)
+    return row
+
+
+DEAD = {"title": "Dead #1 – 80", "link": "http://x/dead", "score": 39}
+LIVE = {"title": "Live #1 – 80 + Annuals", "link": "http://x/live", "score": 20}
+NO_LINKS = [{"label": None, "links": {"pixeldrain": None}}]
+
+
+def test_simulation_tries_the_next_pack_when_the_best_has_no_links():
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": NO_LINKS,
+        "http://x/live": [{"label": None, "links": {"pixeldrain": "http://f"}}],
+    })
+    assert row["status"] == "match_found"
+    assert row["best_fallback"]["result"]["link"] == "http://x/live"
+
+
+def test_simulation_passes_over_a_pack_for_a_single_part_when_packs_are_off():
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": [{"label": None, "links": {"pixeldrain": "http://pack"}}],
+        "http://x/live": [{"label": "S #11", "links": {"pixeldrain": "http://11"}},
+                          {"label": "S #12", "links": {"pixeldrain": "http://12"}}],
+    }, packs=False)
+    assert row["status"] == "match_found"
+    assert row["best_fallback"]["result"]["link"] == "http://x/live"
+
+
+def test_simulation_reports_the_best_match_when_no_fallback_is_usable():
+    pack = [{"label": None, "links": {"pixeldrain": "http://pack"}}]
+    row = _simulate_fallbacks([DEAD, LIVE], {
+        "http://x/dead": pack, "http://x/live": pack}, packs=False)
+    assert row["status"] == "pack_skipped"
+    assert row["skipped_pack"]["link"] == "http://x/dead"
