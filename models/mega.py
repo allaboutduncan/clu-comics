@@ -5,6 +5,7 @@ import struct
 import os
 import logging
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from core.version import CLU_USER_AGENT
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ class MegaDownloader:
 
         try:
             logger.debug(f"POST to {self.api_url}")
-            resp = requests.post(self.api_url, json=payload, timeout=30)
+            resp = requests.post(self.api_url, json=payload, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
             logger.debug(f"API response status: {resp.status_code}")
             response = resp.json()
             logger.debug(f"API response: {response}")
@@ -243,7 +244,7 @@ class MegaDownloader:
 
         try:
             logger.debug(f"Initiating GET request to download URL")
-            res = requests.get(dl_url, stream=True, timeout=30)
+            res = requests.get(dl_url, headers={"User-Agent": CLU_USER_AGENT}, stream=True, timeout=30)
             res.raise_for_status()
             logger.debug(f"Download response status: {res.status_code}")
 
