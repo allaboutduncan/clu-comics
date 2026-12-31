@@ -1,8 +1,9 @@
-"""Destination checks for URLs the download queue fetches.
+"""Destination checks for URLs CLU is handed by a caller and then fetches.
 
 ``POST /download`` is auth-free on purpose (the browser extension posts
 ``{"link": ...}`` with no session cookie), so the URL it carries is not one CLU
-chose. Everything the download queue fetches goes through this module:
+chose. Everything the download queue fetches goes through this module, and so
+does a reading list imported from a URL (``routes.reading_lists.import_list``):
 
 * :func:`check_url` refuses anything that is not ``http``/``https`` and any host
   that resolves to an address that is not on the public internet -- loopback,

@@ -232,34 +232,134 @@ class TestUploadList:
         assert json_data["task_id"] == "test-uuid-1234"
 
 
+CBL = b"<ReadingList><Name>Test</Name><Books></Books></ReadingList>"
+
+
+@pytest.fixture
+def web(monkeypatch):
+    """A fake internet below requests: its own redirect handling still runs.
+
+    ``pages`` maps url -> (status, headers, body) or an exception to raise,
+    ``dns`` maps host -> address, ``sent`` lists every url that went out.
+    """
+    import io
+    import types
+    import requests
+    from core import url_guard
+
+    state = types.SimpleNamespace(
+        pages={}, sent=[], allow_private=False,
+        dns={"example.com": "93.184.216.34", "github.com": "140.82.112.3",
+             "raw.githubusercontent.com": "185.199.108.133"})
+
+    def send(self, request, **kwargs):
+        state.sent.append(request.url)
+        page = state.pages[request.url]
+        if isinstance(page, Exception):
+            raise page
+        resp = requests.Response()
+        resp.status_code, headers, body = page
+        resp.headers.update(headers)
+        resp.raw = io.BytesIO(body)
+        resp.url = request.url
+        resp.request = request
+        return resp
+
+    def resolve(host, port):
+        if host not in state.dns:
+            raise OSError(f"no such host {host}")
+        return [state.dns[host]]
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    monkeypatch.setattr(url_guard, "_resolve", resolve)
+    monkeypatch.setattr(url_guard, "private_hosts_allowed", lambda: state.allow_private)
+    return state
+
+
 class TestImportList:
+
+    @pytest.fixture(autouse=True)
+    def thread(self, client):  # client first: database setup starts a thread too
+        with patch("routes.reading_lists.threading.Thread") as t:
+            yield t
+
+    def _import(self, client, url):
+        return client.post("/api/reading-lists/import", json={"url": url}).get_json()
 
     def test_import_no_url(self, client):
         resp = client.post("/api/reading-lists/import", json={})
         data = resp.get_json()
         assert data["success"] is False
 
-    @patch("routes.reading_lists.threading.Thread")
     @patch("routes.reading_lists.uuid.uuid4", return_value="test-uuid-5678")
-    @patch("routes.reading_lists.requests.get")
-    def test_import_from_url(self, mock_get, mock_uuid, mock_thread, client):
-        mock_response = MagicMock()
-        mock_response.text = "<ReadingList><Name>Test</Name><Books></Books></ReadingList>"
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        resp = client.post("/api/reading-lists/import",
-                           json={"url": "https://example.com/list.cbl"})
-        data = resp.get_json()
+    def test_import_from_url(self, mock_uuid, client, web, thread):
+        url = "https://example.com/list.cbl"
+        web.pages[url] = (200, {}, CBL)
+        data = self._import(client, url)
         assert data["success"] is True
         assert data["task_id"] == "test-uuid-5678"
+        assert thread.call_args.kwargs["args"][1:4] == (CBL.decode(), "list.cbl", url)
 
-    @patch("routes.reading_lists.requests.get", side_effect=Exception("Connection error"))
-    def test_import_network_error(self, mock_get, client):
-        resp = client.post("/api/reading-lists/import",
-                           json={"url": "https://bad.example.com/list.cbl"})
-        data = resp.get_json()
+    def test_github_blob_url_is_fetched_raw(self, client, web):
+        raw = "https://raw.githubusercontent.com/o/r/main/list.cbl"
+        web.pages[raw] = (200, {}, CBL)
+        assert self._import(client, "https://github.com/o/r/blob/main/list.cbl")["success"] is True
+        assert web.sent == [raw]
+
+    def test_public_redirect_is_followed(self, client, web):
+        web.pages["https://example.com/a"] = (
+            302, {"Location": "https://raw.githubusercontent.com/o/r/main/list.cbl"}, b"")
+        web.pages["https://raw.githubusercontent.com/o/r/main/list.cbl"] = (200, {}, CBL)
+        assert self._import(client, "https://example.com/a")["success"] is True
+        assert len(web.sent) == 2
+
+    @pytest.mark.parametrize("url", [
+        "http://127.0.0.1:5577/list.cbl",
+        "http://[::1]/list.cbl",
+        "http://192.168.1.10/list.cbl",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://user:pw@127.0.0.1/list.cbl",
+        "http://internal.example/list.cbl",
+        "file:///etc/passwd",
+    ])
+    def test_non_public_url_is_refused_unsent(self, client, web, thread, url):
+        web.dns["internal.example"] = "10.0.0.5"
+        web.pages[url] = (200, {}, CBL)
+        data = self._import(client, url)
         assert data["success"] is False
+        assert web.sent == []
+        thread.assert_not_called()
+
+    def test_redirect_to_a_private_address_is_refused(self, client, web, thread):
+        web.pages["https://example.com/a"] = (302, {"Location": "http://127.0.0.1/x"}, b"")
+        web.pages["http://127.0.0.1/x"] = (200, {}, CBL)
+        data = self._import(client, "https://example.com/a")
+        assert data["success"] is False
+        assert web.sent == ["https://example.com/a"]
+        thread.assert_not_called()
+
+    def test_refusal_names_the_setting_that_allows_it(self, client, web):
+        data = self._import(client, "http://192.168.1.10/list.cbl")
+        assert "allow private network addresses" in data["message"]
+
+    def test_owner_opt_out_allows_a_lan_host(self, client, web):
+        web.allow_private = True
+        web.pages["http://192.168.1.10/list.cbl"] = (200, {}, CBL)
+        assert self._import(client, "http://192.168.1.10/list.cbl")["success"] is True
+
+    def test_failures_do_not_say_what_went_wrong(self, client, web):
+        """Status, refusal and timeout read alike, so the route is no probe."""
+        import requests
+        url = "https://example.com/list.cbl"
+        messages = set()
+        for page in ((404, {}, b""), (500, {}, b""),
+                     requests.ConnectionError("refused-detail"),
+                     requests.Timeout("timeout-detail")):
+            web.pages[url] = page
+            data = self._import(client, url)
+            assert data["success"] is False
+            messages.add(data["message"])
+        assert len(messages) == 1
 
 
 class TestMapEntry:
