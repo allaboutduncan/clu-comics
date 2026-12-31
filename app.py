@@ -89,7 +89,7 @@ from core.memory_utils import (
 from core.app_logging import app_logger
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
-from core.version import __version__
+from core.version import CLU_USER_AGENT, __version__
 from core.filename_chars import (
     FILENAME_ILLEGAL_CHARS,
     MAX_REPLACEMENT_LEN,
@@ -6065,6 +6065,7 @@ def version_check():
     try:
         response = requests.get(
             "https://api.github.com/repos/allaboutduncan/comic-utils/releases/latest",
+            headers={"User-Agent": CLU_USER_AGENT},
             timeout=5,
         )
         response.raise_for_status()

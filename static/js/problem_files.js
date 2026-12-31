@@ -3,7 +3,9 @@
  *
  * DOM contract (templates/problem_files.html):
  *   #pf-tbody, #pf-summary, #pf-refresh, #pf-search, #pf-show-dismissed,
- *   #pf-source-filter [data-value], and the modals
+ *   #pf-source-filter [data-value], #pf-select-all, the selection bar
+ *   #pf-bulk-bar (#pf-bulk-count, #pf-bulk-clear, #pf-bulk-actions), the
+ *   selection run banner #pf-bulk-run, and the modals
  *   #pf-rebuild-modal / #pf-salvage-modal / #pf-delete-modal / #pf-sources-modal,
  *   plus #editCBZModal from partials/modal_cbz_edit.html.
  *
@@ -43,6 +45,151 @@
                 return { ok: res.ok, status: res.status, data: data };
             });
         });
+    }
+
+    // ---------------------------------------------------------------------
+    // Selection
+    // ---------------------------------------------------------------------
+    //
+    // Keyed on the (path, source) pair like everything else here. The key is
+    // built from the row object and never written to or read back from the
+    // DOM, so the attribute round trip the addressing note warns about cannot
+    // touch it: a checkbox finds its row through findRow, as the buttons do.
+    var selected = new Map();   // selKey -> true
+    var bulkRunning = null;     // the server's running selection run, or null
+
+    // The row actions a selection can take, with the wording used when the
+    // selected rows do not agree on one (a thumbnail row says "Retry", a
+    // series.json row "Re-check"). Search, Edit and Info are not here: each
+    // needs its own dialog, one file at a time.
+    var BULK = {
+        'refresh-sj': { label: 'Refresh', icon: 'cloud-download', background: true,
+                        title: 'Rewrite the selected series.json files from Metron or ComicVine' },
+        'retry':      { label: 'Re-check', icon: 'arrow-clockwise', background: true,
+                        title: 'Run the failed operation again, or look again, for each selected entry' },
+        'salvage':    { label: 'Salvage rebuild', icon: 'bandaid', background: true,
+                        title: 'Keep each damaged page that still decodes, and rewrite the selected archives' },
+        'rebuild':    { label: 'Rebuild', icon: 'hammer', background: true,
+                        title: 'Unpack and repack each selected file as a valid CBZ' },
+        'delete':     { label: 'Delete', icon: 'trash', background: true,
+                        title: 'Move the selected files and folders to the trash' },
+        'dismiss':    { label: 'Dismiss', icon: 'eye-slash',
+                        title: 'Hide the selected entries until their files change' },
+        'undismiss':  { label: 'Restore', icon: 'eye',
+                        title: 'Show the selected entries again' },
+        'remove':     { label: 'Remove', icon: 'x-lg',
+                        title: 'Remove the selected entries from this list (leaves the files alone)' }
+    };
+
+    function selKey(row) { return JSON.stringify([row.path, row.source]); }
+
+    function selectedRows() {
+        return state.rows.filter(function (row) { return selected.has(selKey(row)); });
+    }
+
+    /**
+     * What the bar offers for this selection: the selected rows' own actions
+     * (actionsFor), in the order the rows list them. A selection of one source
+     * therefore gets exactly that source's buttons, with its labels and its
+     * primary action; a mixed one gets each action once, for the rows that
+     * have it, under the shared wording in BULK.
+     */
+    function bulkActions() {
+        var order = [], byAct = {};
+        selectedRows().forEach(function (row) {
+            actionsFor(row).forEach(function (a) {
+                if (!BULK[a.act]) return;
+                var e = byAct[a.act];
+                if (!e) {
+                    e = byAct[a.act] = { act: a.act, rows: [], label: a.label, title: a.title,
+                                         sameLabel: true, sameTitle: true, primary: true };
+                    order.push(a.act);
+                }
+                e.rows.push(row);
+                if (a.label !== e.label) e.sameLabel = false;
+                if (a.title !== e.title) e.sameTitle = false;
+                // Primary only if it is every such row's primary action.
+                if (a.cls !== 'btn-primary') e.primary = false;
+            });
+        });
+        // Rows of one source list their actions in one order; across sources
+        // the first row would decide, so a mixed selection uses BULK's.
+        var sources = {};
+        selectedRows().forEach(function (row) { sources[row.source] = true; });
+        if (Object.keys(sources).length > 1) {
+            order = Object.keys(BULK).filter(function (act) { return byAct[act]; });
+        }
+        return order.map(function (act) {
+            var e = byAct[act];
+            if (!e.sameLabel) e.label = BULK[act].label;
+            if (!e.sameTitle || e.rows.length > 1) e.title = BULK[act].title;
+            return e;
+        });
+    }
+
+    function bulkRowsFor(act) {
+        var found = bulkActions().filter(function (e) { return e.act === act; })[0];
+        return found ? found.rows : [];
+    }
+
+    /** A row that left the list (fixed, filtered out, dismissed) is no longer
+     *  selected: an action must never reach a row the user cannot see. */
+    function pruneSelection() {
+        var kept = new Map();
+        state.rows.forEach(function (row) {
+            var key = selKey(row);
+            if (selected.has(key)) kept.set(key, true);
+        });
+        selected = kept;
+    }
+
+    function clearSelection() {
+        selected = new Map();
+        var boxes = document.querySelectorAll('#pf-tbody .pf-select');
+        for (var i = 0; i < boxes.length; i++) {
+            boxes[i].checked = false;
+            var tr = boxes[i].closest('tr');
+            if (tr) tr.classList.remove('table-active');
+        }
+        updateBulkBar();
+    }
+
+    /** The bar, its buttons and the header checkbox. */
+    function updateBulkBar() {
+        var n = selected.size;
+        var master = document.getElementById('pf-select-all');
+        if (master) {
+            master.disabled = !state.rows.length;
+            master.checked = n > 0 && n === state.rows.length;
+            master.indeterminate = n > 0 && n < state.rows.length;
+        }
+
+        var bar = document.getElementById('pf-bulk-bar');
+        if (!bar) return;
+        bar.style.display = n ? '' : 'none';
+        document.body.classList.toggle('pf-bulkbar-open', n > 0);
+        if (!n) return;
+
+        var count = document.getElementById('pf-bulk-count');
+        if (count) count.textContent = n + (n === 1 ? ' entry' : ' entries') + ' selected';
+
+        var host = document.getElementById('pf-bulk-actions');
+        if (!host) return;
+        host.innerHTML = bulkActions().map(function (e) {
+            // The bar is a filled strip, so the row's outline styles become a
+            // light button; what carries over is which action is the primary.
+            var cls = e.act === 'delete' ? 'btn-danger' : (e.primary ? 'btn-primary' : 'btn-light');
+            // One selection run at a time on the server.
+            var blocked = BULK[e.act].background && bulkRunning;
+            return '<button type="button" class="btn btn-sm ' + cls + '" data-bulk="' + e.act + '"' +
+                (blocked ? ' disabled' : '') +
+                ' title="' + CLU.escapeHtml(blocked
+                    ? 'Another selection is still being processed' : e.title) + '">' +
+                '<i class="bi bi-' + BULK[e.act].icon + ' me-1" aria-hidden="true"></i>' +
+                CLU.escapeHtml(e.label) +
+                ' <span class="badge ' + (cls === 'btn-light' ? 'text-bg-secondary' : 'text-bg-light') +
+                ' ms-1">' + e.rows.length + '</span></button>';
+        }).join('');
     }
 
     function formatWhen(value) {
@@ -267,7 +414,14 @@
         // The full folder path is always shown, wrapped rather than truncated:
         // two comics with the same name in different folders are told apart
         // only by it.
-        return '<tr' + addr + (row.dismissed || !row.reachable ? ' class="opacity-50"' : '') + '>' +
+        var isSelected = selected.has(selKey(row));
+        var trClass = [];
+        if (row.dismissed || !row.reachable) trClass.push('opacity-50');
+        if (isSelected) trClass.push('table-active');
+        return '<tr' + addr + (trClass.length ? ' class="' + trClass.join(' ') + '"' : '') + '>' +
+            '<td class="ps-3"><input type="checkbox" class="form-check-input pf-select"' + addr +
+                (isSelected ? ' checked' : '') +
+                ' aria-label="Select ' + CLU.escapeHtml(title) + '"></td>' +
             '<td><div class="text-break"><strong>' + CLU.escapeHtml(title) + '</strong></div>' +
                 '<div class="small text-muted text-break">' +
                 CLU.escapeHtml(row.folder) + '</div>' + badges + '</td>' +
@@ -287,6 +441,9 @@
         var tbody = document.getElementById('pf-tbody');
         var summary = document.getElementById('pf-summary');
         if (!tbody) return;
+
+        pruneSelection();
+        updateBulkBar();
 
         if (!state.rows.length) {
             // "Nothing has failed" is a claim, so only make it when the counts
@@ -308,7 +465,7 @@
             }
             if (message === null) {
                 var cell = document.createElement('td');
-                cell.colSpan = 5;
+                cell.colSpan = 6;
                 cell.className = 'border-0';
                 cell.appendChild(CLU.noMatches({
                     noun: 'entries', query: state.query, filtered: !!state.source,
@@ -318,7 +475,7 @@
                 emptyRow.appendChild(cell);
                 tbody.replaceChildren(emptyRow);
             } else {
-                tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">' +
+                tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">' +
                     message + '</td></tr>';
             }
         } else {
@@ -1016,6 +1173,293 @@
             });
     }
 
+    // ---------------------------------------------------------------------
+    // Selection actions
+    // ---------------------------------------------------------------------
+    //
+    // Dismiss, Restore and Remove are database writes: one request, done.
+    // Re-check, Refresh and Delete read or move files, so the server runs
+    // them as one background job (core/problem_bulk.py) and this page only
+    // starts it and follows /api/problem-files/bulk/status. Nothing here
+    // depends on the page staying open: a reloaded page finds the run through
+    // the same endpoint, and the report stays until it is dismissed.
+
+    var RUN_TEXT = {
+        'retry':      { title: 'Re-check', running: 'Re-checking', ok: 'fixed',
+                        unchanged: 'still failing', failed: 'could not be checked' },
+        'refresh-sj': { title: 'series.json refresh', running: 'Refreshing series.json',
+                        ok: 'corrected', unchanged: 'still need attention',
+                        failed: 'could not be refreshed' },
+        'rebuild':    { title: 'Rebuild', running: 'Rebuilding', ok: 'fixed',
+                        unchanged: 'still failing', failed: 'could not be rebuilt' },
+        'salvage':    { title: 'Salvage rebuild', running: 'Salvaging', ok: 'fixed',
+                        unchanged: 'left as they were', failed: 'could not be salvaged' },
+        'delete':     { title: 'Delete', running: 'Deleting', ok: 'deleted',
+                        unchanged: 'left as they were', failed: 'could not be deleted' }
+    };
+    var bulkRunPoll = null;
+
+    function plural(n, one, many) {
+        return CLU.formatCount(n) + ' ' + (n === 1 ? one : many);
+    }
+
+    function selectionItems(rows) {
+        return rows.map(function (row) { return { path: row.path, source: row.source }; });
+    }
+
+    function bulkWrite(act, rows) {
+        return postJson('/api/problem-files/bulk', { action: act, items: selectionItems(rows) })
+            .then(function (res) {
+                if (!res.ok || !res.data.success) {
+                    CLU.showError((res.data && res.data.error) ||
+                        'Could not update the selected entries');
+                    return;
+                }
+                var done = { dismiss: 'dismissed', undismiss: 'restored', remove: 'removed' }[act];
+                CLU.showSuccess(plural(res.data.changed, 'entry', 'entries') + ' ' + done + '.');
+                clearSelection();
+            })
+            .catch(function () { CLU.showError('Could not update the selected entries'); })
+            .then(refresh);
+    }
+
+    /**
+     * What the trash would do with these rows (see trash_outlook in
+     * helpers/trash.py), or null when the server could not say.
+     */
+    function trashOutlook(rows) {
+        return postJson('/api/problem-files/bulk/delete-check', { items: selectionItems(rows) })
+            .then(function (res) { return res.ok && res.data.success ? res.data : null; })
+            .catch(function () { return null; });
+    }
+
+    /** What to ask before a background action, or null to just start it. */
+    function bulkConfirmation(act, rows, outlook) {
+        if (act === 'delete') {
+            var paths = {};
+            rows.forEach(function (row) { paths[row.path] = true; });
+            var count = plural(Object.keys(paths).length, 'file or folder', 'files and folders');
+            var message = count + ' will be moved to the trash.';
+            var note = '';
+            if (!outlook) {
+                note = 'Anything the trash has no room for is permanently deleted. ';
+            } else if (!outlook.enabled) {
+                message = count + ' will be permanently deleted. The trash is turned off.';
+            } else if (outlook.permanent) {
+                message = count + ' (' + CLU.formatFileSize(outlook.size) + ') will be deleted, ' +
+                    'and the trash does not have room for all of it.';
+                note = 'The trash keeps up to ' + CLU.formatFileSize(outlook.max_size) +
+                    '. Items beyond that, from this selection or already in the trash, ' +
+                    'are permanently deleted. ';
+            }
+            return {
+                title: 'Delete the selected entries?',
+                message: message,
+                detail: note +
+                    'An empty folder is removed outright, after checking it is still empty. ' +
+                    'This runs in the background.',
+                confirmText: 'Delete', variant: 'danger'
+            };
+        }
+        if (act === 'refresh-sj') {
+            return {
+                title: 'Refresh the selected series.json files?',
+                message: plural(rows.length, 'series.json file', 'series.json files') +
+                    ' will be rewritten from your metadata providers, in the background.',
+                detail: 'Fields you edited by hand are kept; only blank ones are filled. ' +
+                    'This uses your provider rate limits.',
+                confirmText: 'Refresh'
+            };
+        }
+        if (act === 'rebuild' || act === 'salvage') {
+            var files = {};
+            rows.forEach(function (row) { files[row.path] = true; });
+            var n = plural(Object.keys(files).length, 'file', 'files');
+            return act === 'rebuild' ? {
+                title: 'Rebuild the selected files?',
+                message: n + ' will be unpacked and repacked as CBZ, one after another, in the background.',
+                detail: 'A file that cannot be rebuilt is left exactly as it is now. ' +
+                    'Rebuilding rarely helps where the page data itself is damaged.',
+                confirmText: 'Rebuild'
+            } : {
+                title: 'Salvage the selected files?',
+                message: n + ' will be rewritten keeping every damaged page that still decodes, in the background.',
+                detail: 'A file with a page that does not decode is left exactly as it is now.',
+                confirmText: 'Salvage rebuild'
+            };
+        }
+        return null;
+    }
+
+    function bulkStart(act, rows) {
+        return (act === 'delete' ? trashOutlook(rows) : Promise.resolve(null)).then(function (outlook) {
+            var ask = bulkConfirmation(act, rows, outlook);
+            return ask ? CLU.confirm(ask) : true;
+        }).then(function (ok) {
+            if (!ok) return;
+            return postJson('/api/problem-files/bulk', { action: act, items: selectionItems(rows) })
+                .then(function (res) {
+                    if (!res.ok || !res.data.success) {
+                        CLU.showError((res.data && res.data.error) || 'Could not start');
+                        return;
+                    }
+                    clearSelection();
+                    // Shown as running before asking: a short run is over by
+                    // the first answer, and the list is only re-read when a
+                    // run was known to be going.
+                    applyBulkStatus({ running: { action: act, total: res.data.total, current: 0 } });
+                    return loadBulkStatus();
+                })
+                .catch(function () { CLU.showError('Could not start'); });
+        });
+    }
+
+    function runBulk(act) {
+        var rows = bulkRowsFor(act);
+        if (!rows.length || !BULK[act]) return;
+        if (BULK[act].background) bulkStart(act, rows);
+        else bulkWrite(act, rows);
+    }
+
+    function renderBulkRun(data) {
+        var host = document.getElementById('pf-bulk-run');
+        if (!host) return;
+        var run = data.running, result = data.result;
+        if (run) {
+            var rt = RUN_TEXT[run.action] || RUN_TEXT.retry;
+            host.innerHTML =
+                '<div class="alert alert-info d-flex align-items-center py-2 mb-3" role="status">' +
+                '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>' +
+                '<div class="flex-grow-1">' + CLU.escapeHtml(rt.running) + ' ' +
+                CLU.formatCount(Math.min(run.current + 1, run.total)) + ' of ' +
+                CLU.formatCount(run.total) + '… ' +
+                '<span class="small text-muted">Runs on the server; you can leave this page.</span></div>' +
+                '<button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="pf-bulk-stop"' +
+                (run.stopping ? ' disabled' : '') + '>' +
+                (run.stopping ? 'Stopping…' : 'Stop') + '</button></div>';
+            return;
+        }
+        if (!result) { host.innerHTML = ''; return; }
+
+        var t = RUN_TEXT[result.action] || RUN_TEXT.retry;
+        var unchanged = result.unchanged || [], failed = result.failed || [];
+        var rest = unchanged.concat(failed);
+        var parts = [CLU.formatCount(result.ok) + ' of ' + CLU.formatCount(result.total) + ' ' + t.ok];
+        if (unchanged.length) parts.push(CLU.formatCount(unchanged.length) + ' ' + t.unchanged);
+        if (failed.length) parts.push(CLU.formatCount(failed.length) + ' ' + t.failed);
+        var skipped = result.total - result.done;
+        var lost = result.not_in_trash || 0;
+        if (lost) parts.push(CLU.formatCount(lost) + ' permanently deleted (not kept in the trash)');
+        if (result.stopped && skipped > 0) parts.push(CLU.formatCount(skipped) + ' not reached (stopped)');
+        var when = result.finished_at ? new Date(result.finished_at * 1000).toLocaleString() : '';
+        var SHOWN = 20;
+        var list = rest.length
+            ? '<ul class="small mb-0 mt-2">' + rest.slice(0, SHOWN).map(function (f) {
+                return '<li class="text-break"><strong>' + CLU.escapeHtml(f.path) + '</strong>' +
+                    (f.reason ? ' &mdash; ' + CLU.escapeHtml(f.reason) : '') + '</li>';
+            }).join('') +
+            (rest.length > SHOWN ? '<li>and ' + CLU.formatCount(rest.length - SHOWN) + ' more</li>' : '') +
+            '</ul>'
+            : '';
+        var tone = result.error || failed.length ? 'danger' : (rest.length || skipped > 0 || lost ? 'warning' : 'success');
+        host.innerHTML =
+            '<div class="alert alert-' + tone + ' alert-dismissible mb-3" role="alert">' +
+            '<div><strong>' + CLU.escapeHtml(t.title) + ' of a selection</strong>' +
+            (when ? ' <span class="text-muted small">' + CLU.escapeHtml(when) + '</span>' : '') + '</div>' +
+            '<div>' + parts.join(', ') + '.' +
+            (result.error ? ' (' + CLU.escapeHtml(result.error) + ')' : '') + '</div>' + list +
+            '<button type="button" class="btn-close" id="pf-bulk-run-close" aria-label="Dismiss"></button>' +
+            '</div>';
+    }
+
+    function stopBulkPoll() {
+        if (bulkRunPoll) { clearInterval(bulkRunPoll); bulkRunPoll = null; }
+    }
+
+    function applyBulkStatus(data) {
+        var was = bulkRunning;
+        bulkRunning = data.running || null;
+        renderBulkRun(data);
+        updateBulkBar();
+        if (bulkRunning) {
+            if (!bulkRunPoll) {
+                bulkRunPoll = CLU.startPoll(function (signal) {
+                    return fetch('/api/problem-files/bulk/status', { signal: signal })
+                        .then(function (r) { return r.json(); })
+                        .then(function (d) { if (d.success) return applyBulkStatus(d); });
+                }, 2000, { immediate: false });
+            }
+            return;
+        }
+        stopBulkPoll();
+        // The run just ended: its rows were fixed, deleted or re-described.
+        if (was) return Promise.all([refresh(), loadHealth()]);
+    }
+
+    function loadBulkStatus() {
+        return fetch('/api/problem-files/bulk/status')
+            .then(function (r) { return r.json(); })
+            .then(function (d) { if (d.success) return applyBulkStatus(d); })
+            .catch(function () { /* the list still works without the banner */ });
+    }
+
+    function bindSelection() {
+        var tbody = document.getElementById('pf-tbody');
+        if (tbody) {
+            tbody.addEventListener('change', function (ev) {
+                var box = ev.target.closest('.pf-select');
+                if (!box) return;
+                var row = findRow(box.getAttribute('data-path'),
+                                  box.getAttribute('data-source'));
+                if (!row) return;
+                if (box.checked) selected.set(selKey(row), true);
+                else selected.delete(selKey(row));
+                var tr = box.closest('tr');
+                if (tr) tr.classList.toggle('table-active', box.checked);
+                updateBulkBar();
+            });
+        }
+
+        // Every listed row: what "Show more" has not loaded is not selected.
+        var master = document.getElementById('pf-select-all');
+        if (master) {
+            master.addEventListener('change', function () {
+                if (!master.checked) { clearSelection(); return; }
+                state.rows.forEach(function (row) { selected.set(selKey(row), true); });
+                var boxes = document.querySelectorAll('#pf-tbody .pf-select');
+                for (var i = 0; i < boxes.length; i++) {
+                    boxes[i].checked = true;
+                    var tr = boxes[i].closest('tr');
+                    if (tr) tr.classList.add('table-active');
+                }
+                updateBulkBar();
+            });
+        }
+
+        var clear = document.getElementById('pf-bulk-clear');
+        if (clear) clear.addEventListener('click', clearSelection);
+
+        var bar = document.getElementById('pf-bulk-bar');
+        if (bar) {
+            bar.addEventListener('click', function (ev) {
+                var btn = ev.target.closest('[data-bulk]');
+                if (btn && !btn.disabled) runBulk(btn.getAttribute('data-bulk'));
+            });
+        }
+
+        var runHost = document.getElementById('pf-bulk-run');
+        if (runHost) {
+            runHost.addEventListener('click', function (ev) {
+                if (ev.target.closest('#pf-bulk-stop')) {
+                    postJson('/api/problem-files/bulk/stop').then(loadBulkStatus);
+                } else if (ev.target.closest('#pf-bulk-run-close')) {
+                    runHost.innerHTML = '';
+                    postJson('/api/problem-files/bulk/ack');
+                }
+            });
+        }
+    }
+
     function bind() {
         var tbody = document.getElementById('pf-tbody');
         if (tbody) {
@@ -1425,11 +1869,13 @@
     function init() {
         if (!document.getElementById('problem-files-app')) return;  // not this page
         bind();
+        bindSelection();
         bindInfoModal();
         bindEditModal();
         bindHealth();
         refresh();
         loadSjResult();
+        loadBulkStatus();
         loadHealth();
         loadHealthSettings();
     }

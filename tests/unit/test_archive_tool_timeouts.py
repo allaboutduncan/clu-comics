@@ -39,6 +39,8 @@ BLOCKING_CALLS = {"run", "call", "check_call", "check_output"}
 
 # Popen is only for processes meant to outlive the call that starts them.
 POPEN_ALLOWED = {
+    # Bounds every wait itself; subprocess.run could not be ended by Stop.
+    os.path.join("cbz_ops", "rebuild_process.py"),
     # The bundled FlareSolverr service, started on first challenge and
     # stopped when idle.
     os.path.join("core", "flaresolverr_supervisor.py"),

@@ -10,6 +10,7 @@ from typing import List, Optional, Union
 
 from core.app_logging import app_logger
 from core.log_redact import redact_url
+from core.version import CLU_USER_AGENT
 from .base import BaseDownloadClient, ClientType, DownloadStatus, NZBSubmitResult
 from . import register_download_client
 
@@ -92,6 +93,7 @@ class SABnzbdClient(BaseDownloadClient):
                     "output": "json",
                     "apikey": cfg.api_key,
                 },
+                headers={"User-Agent": CLU_USER_AGENT},
                 timeout=_TIMEOUT,
             )
             if resp.status_code != 200:
@@ -156,11 +158,17 @@ class SABnzbdClient(BaseDownloadClient):
             if isinstance(nzb, str):
                 params["mode"] = "addurl"
                 params["name"] = nzb
-                resp = requests.get(url, params=params, timeout=_TIMEOUT)
+                resp = requests.get(
+                    url, params=params, headers={"User-Agent": CLU_USER_AGENT},
+                    timeout=_TIMEOUT,
+                )
             else:
                 params["mode"] = "addfile"
                 files = {"name": (name, nzb, "application/x-nzb")}
-                resp = requests.post(url, params=params, files=files, timeout=_TIMEOUT)
+                resp = requests.post(
+                    url, params=params, files=files,
+                    headers={"User-Agent": CLU_USER_AGENT}, timeout=_TIMEOUT,
+                )
             resp.raise_for_status()
             data = resp.json()
             if not data.get("status", False):
@@ -185,6 +193,7 @@ class SABnzbdClient(BaseDownloadClient):
             resp = requests.get(
                 url,
                 params={"mode": "history", "output": "json", "apikey": cfg.api_key},
+                headers={"User-Agent": CLU_USER_AGENT},
                 timeout=_TIMEOUT,
             )
             resp.raise_for_status()
@@ -220,6 +229,7 @@ class SABnzbdClient(BaseDownloadClient):
             resp = requests.get(
                 url,
                 params={"mode": "queue", "output": "json", "apikey": cfg.api_key},
+                headers={"User-Agent": CLU_USER_AGENT},
                 timeout=_TIMEOUT,
             )
             resp.raise_for_status()

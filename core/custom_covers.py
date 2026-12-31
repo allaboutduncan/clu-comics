@@ -39,6 +39,7 @@ import requests
 
 from core.app_logging import app_logger
 from core.config import get_cache_dir
+from core.version import CLU_USER_AGENT
 
 REPO = "allaboutduncan/clu-custom-covers"
 TREE_URL = f"https://api.github.com/repos/{REPO}/git/trees/HEAD?recursive=1"
@@ -161,7 +162,10 @@ def _fetch_tree():
     resp = requests.get(
         TREE_URL,
         timeout=REQUEST_TIMEOUT,
-        headers={"Accept": "application/vnd.github+json"},
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": CLU_USER_AGENT,
+        },
     )
     resp.raise_for_status()
     return resp.json().get("tree", [])
@@ -294,7 +298,10 @@ def download(path, index=None):
     ext = os.path.splitext(path)[1].lower()
 
     try:
-        with requests.get(raw_url(path), timeout=REQUEST_TIMEOUT, stream=True) as resp:
+        with requests.get(
+            raw_url(path), headers={"User-Agent": CLU_USER_AGENT},
+            timeout=REQUEST_TIMEOUT, stream=True,
+        ) as resp:
             resp.raise_for_status()
             buf = BytesIO()
             for chunk in resp.iter_content(64 * 1024):

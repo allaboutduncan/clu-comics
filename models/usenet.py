@@ -19,6 +19,7 @@ import uuid
 
 from core.app_logging import app_logger
 from core.log_redact import redact_url
+from core.version import CLU_USER_AGENT
 
 # Comic/container extensions we hand off to the WATCH pipeline.
 _COMIC_EXTS = {".cbz", ".cbr", ".cbt", ".pdf", ".zip", ".rar"}
@@ -230,7 +231,7 @@ def _fetch_nzb(url):
     try:
         import requests
 
-        resp = requests.get(url, timeout=30)
+        resp = requests.get(url, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
         if resp.status_code != 200 or not resp.content:
             app_logger.warning(f"Usenet: NZB fetch HTTP {resp.status_code} for {redact_url(url)}")
             return None

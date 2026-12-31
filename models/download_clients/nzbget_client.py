@@ -11,6 +11,7 @@ from typing import List, Optional, Union
 
 from core.app_logging import app_logger
 from core.log_redact import redact_url
+from core.version import CLU_USER_AGENT
 from .base import BaseDownloadClient, ClientType, DownloadStatus, NZBSubmitResult
 from . import register_download_client
 
@@ -105,6 +106,7 @@ class NZBGetClient(BaseDownloadClient):
                 url,
                 json={"method": "version", "params": [], "id": 1},
                 auth=auth,
+                headers={"User-Agent": CLU_USER_AGENT},
                 timeout=_TIMEOUT,
             )
             if resp.status_code == 401:
@@ -151,6 +153,7 @@ class NZBGetClient(BaseDownloadClient):
             f"{self._base_url()}/jsonrpc",
             json={"method": method, "params": params, "id": 1},
             auth=auth,
+            headers={"User-Agent": CLU_USER_AGENT},
             timeout=_TIMEOUT,
         )
         resp.raise_for_status()

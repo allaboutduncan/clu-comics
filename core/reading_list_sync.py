@@ -49,6 +49,7 @@ import requests
 from core.app_logging import app_logger
 from core.description_html import sanitize_description_html
 from core.metadata_dates import year_of
+from core.version import CLU_USER_AGENT
 
 # Source kinds. ``parse_source`` returns one of these, or None.
 GITHUB = "github"
@@ -468,7 +469,7 @@ def probe(row, force=False, app=None):
     stored = stored_token(row)
     try:
         if kind == GITHUB:
-            resp = requests.get(ident, timeout=30)
+            resp = requests.get(ident, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
             resp.raise_for_status()
             content = resp.text
             token = github_token(content)

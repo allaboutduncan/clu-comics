@@ -2,6 +2,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
+from core.version import CLU_USER_AGENT
 from models.indexers import IndexerConfig, IndexerType, get_indexer_impl
 
 VALID_SEARCH_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -111,3 +112,19 @@ class TestNewznabSearch:
         results = _indexer().search("treehouse of horror 04")
         assert len(results) == 1
         assert results[0].nzb_url == "https://althub.co.za/getnzb/xyz.nzb"
+
+
+class TestNewznabUserAgent:
+    """NZBGeek's Cloudflare refuses requests' default agent."""
+
+    @patch("requests.get")
+    def test_connection_test_names_clu(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, content=CAPS_XML)
+        _indexer().test_connection()
+        assert mock_get.call_args.kwargs["headers"]["User-Agent"] == CLU_USER_AGENT
+
+    @patch("requests.get")
+    def test_search_names_clu(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=200, content=VALID_SEARCH_XML)
+        _indexer().search("Batman 1")
+        assert mock_get.call_args.kwargs["headers"]["User-Agent"] == CLU_USER_AGENT

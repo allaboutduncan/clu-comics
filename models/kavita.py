@@ -18,6 +18,7 @@ import requests
 
 from core.app_logging import app_logger
 from core.external_library_paths import file_name_of
+from core.version import CLU_USER_AGENT
 
 # SeriesFilterField / FilterComparison / FilterCombination / SeriesSortField
 # members, by their integer codes in the spec.
@@ -69,6 +70,7 @@ class KavitaClient:
         self.base_url = (base_url or "").rstrip("/")
         self.session = requests.Session()
         self.session.headers.update({
+            "User-Agent": CLU_USER_AGENT,
             "Accept": "application/json",
             "Content-Type": "application/json",
             "x-api-key": auth_key or "",

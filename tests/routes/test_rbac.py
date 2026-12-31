@@ -130,6 +130,7 @@ class TestRolePolicy:
         ("GET", "/api/problem-files", "owner"),
         ("POST", "/api/problem-files/retry", "owner"),
         ("POST", "/api/problem-files/delete", "owner"),
+        ("POST", "/api/problem-files/bulk/delete-check", "owner"),
         ("POST", "/api/problem-files/replace", "owner"),
         ("POST", "/api/problem-files/replacements/apply", "owner"),
         # Download client / indexer configuration holds credentials and is

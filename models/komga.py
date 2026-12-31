@@ -16,6 +16,7 @@ import os
 import requests
 from requests.auth import HTTPBasicAuth
 from core.app_logging import app_logger
+from core.version import CLU_USER_AGENT
 from core.external_library_paths import (
     _is_absolute_path,
     _parent_dir_name,
@@ -42,6 +43,7 @@ class KomgaClient:
         self.session = requests.Session()
         self.session.auth = HTTPBasicAuth(username, password)
         self.session.headers.update({
+            'User-Agent': CLU_USER_AGENT,
             'Accept': 'application/json',
             'Content-Type': 'application/json'
         })
