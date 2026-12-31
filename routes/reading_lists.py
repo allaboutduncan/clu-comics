@@ -74,6 +74,7 @@ from models.comicvine import (
     fetch_cv_arc_detail,
     fetch_cv_arc_issues,
 )
+from core import url_guard
 from core.app_logging import app_logger
 import core.app_state as app_state
 from core.task_registry import TaskRegistry
@@ -431,7 +432,9 @@ def import_list():
             url = converted
             app_logger.info(f"Converted to raw URL: {url}")
 
-        response = requests.get(url, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
+        # The URL is the caller's, so it and every redirect hop must be public.
+        with url_guard.guard_session(requests.Session()) as session:
+            response = session.get(url, headers={"User-Agent": CLU_USER_AGENT}, timeout=30)
         response.raise_for_status()
 
         content = response.text
@@ -465,6 +468,16 @@ def import_list():
             'message': 'Import started in background'
         })
 
+    except url_guard.BlockedURLError as e:
+        app_logger.warning(f"Refused to import from URL: {e}")
+        return jsonify({'success': False, 'message': f'Error importing from URL: {e}'})
+    except requests.RequestException as e:
+        # One message for every failure: the status or socket error would tell
+        # the caller what is listening at an address only this server can reach.
+        app_logger.error(f"Error importing from URL: {e}")
+        return jsonify({'success': False,
+                        'message': 'Could not download a reading list from that URL. '
+                                   'Check the address; the log has the details.'})
     except Exception as e:
         app_logger.error(f"Error importing from URL: {str(e)}")
         return jsonify({'success': False, 'message': f'Error importing from URL: {str(e)}'})
