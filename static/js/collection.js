@@ -3605,16 +3605,16 @@ function setLoading(loading) {
     }
 
     if (loading) {
-        indicator.style.display = 'block';
-        grid.style.display = 'none';
-        empty.style.display = 'none';
+        if (indicator) indicator.style.display = 'block';
+        if (grid) grid.style.display = 'none';
+        if (empty) empty.style.display = 'none';
         const noMatches = document.getElementById('no-matches');
         if (noMatches) noMatches.replaceChildren();
         // Hidden only for full view swaps, which collapse the grid anyway — an in-place
         // page change goes through setPageBusy() instead so the pager stays put.
         if (pagination) pagination.style.display = 'none';
     } else {
-        indicator.style.display = 'none';
+        if (indicator) indicator.style.display = 'none';
         // grid display is handled in renderGrid
     }
 }
@@ -5091,6 +5091,47 @@ async function markAsUnread(path) {
 async function openReaderForFile(path) {
     const parentPath = path.substring(0, path.lastIndexOf('/'));
     const fileName = path.substring(path.lastIndexOf('/') + 1);
+
+    // If another directory load is already in flight (e.g. a slow root listing),
+    // loadDirectory() returns immediately and leaves allItems stale. Fetch the
+    // parent folder directly so the reader opens without a misleading warning.
+    if (isLoading) {
+        try {
+            const response = await fetch(`/api/browse?path=${encodeURIComponent(parentPath)}`);
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+            const data = await response.json();
+            const hiddenFiles = new Set(['cvinfo']);
+            const directItems = (data.files || [])
+                .filter(file => !hiddenFiles.has(file.name.toLowerCase()))
+                .map(file => ({
+                    name: file.name,
+                    type: 'file',
+                    path: file.path || (data.current_path ? `${data.current_path}/${file.name}` : file.name),
+                    size: file.size,
+                    hasThumbnail: file.has_thumbnail,
+                    thumbnailUrl: file.thumbnail_url,
+                    hasComicinfo: file.has_comicinfo,
+                    ciNumber: file.ci_number
+                }));
+            const target = directItems.find(i => i.name === fileName);
+            if (!target) {
+                CLU.showToast('Open Reader', 'File no longer in this folder.', 'warning');
+                return;
+            }
+            if (target.hasThumbnail) {
+                window._readerAllItems = directItems;
+                openComicReader(target.path);
+            } else if (target.name.toLowerCase().endsWith('.txt')) {
+                openTextFileViewer(target.path, target.name);
+            }
+        } catch (error) {
+            console.error('Error opening file from dashboard:', error);
+            CLU.showError(error.message);
+        }
+        return;
+    }
 
     await loadDirectory(parentPath);
 
