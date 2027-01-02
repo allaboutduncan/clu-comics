@@ -1,0 +1,85 @@
+{% from 'partials/empty_state.html' import no_matches %}
+{# One page of Wanted rows. Rendered by /wanted for the first page and by
+/api/wanted/rows for every later one, so the two cannot drift. #}
+{% for item in wanted_rows %}
+{% set upcoming = item.status == 'upcoming' %}
+<tr class="wanted-row">
+    <td class="ps-4">
+        {% if item.source == 'series' %}
+        <a href="{{ url_for('series.series_view', slug=generate_series_slug(item.series_name, item.series_id, item.series_volume)) }}"
+            class="text-decoration-none fw-bold">
+            {{ item.series_name }}
+            {% if item.series_volume %}
+            <span class="text-muted fw-normal">Vol. {{ item.series_volume }}</span>
+            {% endif %}
+        </a>
+        {% else %}
+        <span class="fw-bold">{{ item.series_name }}</span>
+        {% endif %}
+    </td>
+    <td>
+        <span class="badge {{ 'bg-info' if upcoming else 'bg-danger' }}">#{{ item.issue_number }}</span>
+        {% if item.issue_name %}
+        <span class="text-muted ms-1">{{ item.issue_name }}</span>
+        {% endif %}
+    </td>
+    <td>
+        {% if upcoming %}
+        <i class="bi bi-calendar-plus me-1 text-info" aria-hidden="true"></i>Upcoming
+        {% else %}
+        <i class="bi bi-x-circle me-1 text-danger" aria-hidden="true"></i>Missing
+        {% endif %}
+    </td>
+    <td>
+        {% if item.publisher_name %}{{ item.publisher_name }}{% else %}<span class="text-muted">-</span>{% endif %}
+    </td>
+    <td class="text-nowrap">
+        {# A mapped-series issue has a store (or cover) date; a reading-list
+           entry only ever has a year. #}
+        {% if item.date %}{{ item.date }}{% elif item.year %}{{ item.year }}{% else %}<span class="text-muted">-</span>{% endif %}
+    </td>
+    <td>
+        {% if item.source == 'reading_list' %}
+        <a href="{{ url_for('reading_lists.view_list', list_id=item.reading_list_id) }}" class="text-decoration-none">
+            <i class="bi bi-journal-bookmark me-1 text-muted" aria-hidden="true"></i>{{ item.reading_list_name }}
+        </a>
+        {% else %}
+        <span class="text-muted">Tracked series</span>
+        {% endif %}
+    </td>
+    <td class="text-end pe-4 text-nowrap">
+        {# An issue that is not out yet has nothing to search for. A reading-list
+           entry is only "upcoming" by its year, so it keeps the button. #}
+        {% if not upcoming or item.source == 'reading_list' %}
+        {# The issue's own publication year narrows the sources, never the
+           series start year, since a wrong year filters results out. For a
+           reading-list entry it is search_year (core.wanted_reading_lists),
+           the year the nightly sweep narrows on too. #}
+        <button aria-label="Search sources" class="btn btn-sm btn-outline-primary"
+            data-series="{{ item.series_name }}"
+            data-issue="{{ item.issue_number }}"
+            data-year="{{ item.year or '' }}"
+            onclick="searchGetComics(this.dataset.series, this.dataset.issue, this.dataset.year)"
+            title="Search sources">
+            <i class="bi bi-search"></i>
+        </button>
+        {% endif %}
+        {% if item.source == 'series' %}
+        <a aria-label="View on Metron" href="https://metron.cloud/issue/{{ item.issue_id }}/" target="_blank"
+            class="btn btn-sm btn-outline-secondary ms-1" title="View on Metron">
+            <i class="bi bi-box-arrow-up-right"></i>
+        </a>
+        {% endif %}
+    </td>
+</tr>
+{% else %}
+<tr class="wanted-no-match">
+    <td colspan="7" class="border-0">
+        {{ no_matches('wanted issues', query=filters.q if filters else '',
+                      filtered=filters and (filters.status or filters.source or filters.publisher_id
+                                            or filters.date_from or filters.date_to
+                                            or filters.when not in ('', 'custom')),
+                      clear_id='wantedClear') }}
+    </td>
+</tr>
+{% endfor %}

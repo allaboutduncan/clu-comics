@@ -1109,18 +1109,20 @@ class TestWantedPage:
         assert 'data-year="2026"' in html
         assert "searchGetComics(this.dataset.series, this.dataset.issue, this.dataset.year)" in html
 
-    def test_search_box_count_and_rows(self, app, client_with_data):
+    def test_toolbar_count_and_rows(self, app, client_with_data):
         self._register_slug_global(app)
         self._seed_wanted()
         html = client_with_data.get("/wanted").get_data(as_text=True)
         assert 'id="wantedToolbar" aria-label="Filter wanted issues"' in html
         assert 'placeholder="Search series and reading lists…"' in html
         assert 'id="wantedCount" aria-live="polite">1 wanted issue</span>' in html
-        # Each row carries what the search matches; sections hide when empty.
-        assert 'class="wanted-row" data-search="iron man chapter eight"' in html
-        assert "wanted-section-count" in html
-        assert "CLU.bindSearch(box, apply, { delay: 0 })" in html
-        assert "CLU.noMatches({" in html and "noun: 'wanted issues'" in html
+        # One table for every wanted issue; status and source are filters.
+        assert html.count('class="wanted-row"') == 1
+        for control in ("wantedStatus", "wantedSource", "wantedPublisher",
+                        "wantedFrom", "wantedTo", "wantedPerPage", "wantedPagination"):
+            assert f'id="{control}"' in html
+        assert "missingCollapse" not in html and "upcomingCollapse" not in html
+        assert "CLU.createServerPager(" in html
 
     def test_falls_back_to_cover_date(self, app, client_with_data):
         self._register_slug_global(app)
@@ -1138,9 +1140,9 @@ class TestWantedPage:
         assert 'data-year=""' in html
 
 
-# The section's own marker. "From Reading Lists" alone is also the stat-card
-# label, which renders whether or not there are any rows.
-SECTION = 'id="readingListCollapse"'
+# What only a reading-list row carries. "from reading lists" alone is also the
+# stat-card label, which renders whether or not there are any rows.
+SECTION = "bi-journal-bookmark"
 
 
 class TestWantedPageReadingLists:
@@ -1239,6 +1241,144 @@ class TestWantedPageReadingLists:
 
         html = client_with_data.get("/wanted").get_data(as_text=True)
         assert SECTION in html
+
+
+class TestWantedPaging:
+    """/wanted renders one page, filtered and sorted on the server, and
+    /api/wanted/rows serves every later one from the same row partial."""
+
+    @staticmethod
+    def _seed():
+        from core.database import save_wanted_issues_for_series
+        from tests.factories.db_factories import (
+            create_reading_list, create_reading_list_entry,
+        )
+        from core.database import set_reading_list_track_wanted
+
+        # Series 100 and 101 are the fixture's; 100 has a publisher.
+        save_wanted_issues_for_series(100, "Batman", 2020, [
+            {"id": 7000 + n, "number": str(n), "name": f"Part {n}",
+             "store_date": f"2020-01-{n:02d}", "cover_date": None, "image": None}
+            for n in range(1, 31)
+        ] + [{"id": 7999, "number": "99", "name": "Not Out Yet",
+              "store_date": "2999-06-01", "cover_date": None, "image": None}])
+        list_id = create_reading_list(name="Crisis")
+        create_reading_list_entry(list_id, series="Swamp Thing", issue_number="21", year=1984)
+        set_reading_list_track_wanted(list_id, True)
+        return list_id
+
+    @staticmethod
+    def _rows(client, query=""):
+        resp = client.get("/api/wanted/rows" + query)
+        assert resp.status_code == 200
+        return resp.get_json()
+
+    def test_first_page_only(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        html = client_with_data.get("/wanted?per_page=24").get_data(as_text=True)
+        assert html.count('class="wanted-row"') == 24
+        assert "Showing 1–24 of 32 wanted issues" in html
+        assert 'data-total-pages="2"' in html
+
+    def test_later_pages_come_from_the_rows_endpoint(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        data = self._rows(client_with_data, "?per_page=24&page=2")
+        assert data["success"] and data["total"] == 32
+        assert data["page"] == 2 and data["total_pages"] == 2
+        assert data["html"].count('class="wanted-row"') == 8
+
+    def test_status_is_a_filter(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        upcoming = self._rows(client_with_data, "?status=upcoming")
+        assert upcoming["total"] == 1 and "Not Out Yet" in upcoming["html"]
+        assert self._rows(client_with_data, "?status=missing")["total"] == 31
+        # A status the page does not offer is "All", not an empty list.
+        assert self._rows(client_with_data, "?status=bogus")["total"] == 32
+
+    def test_source_filter(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        list_id = self._seed()
+        data = self._rows(client_with_data, "?source=reading_list")
+        assert data["total"] == 1
+        assert "Swamp Thing" in data["html"] and f"/reading-lists/{list_id}" in data["html"]
+        assert self._rows(client_with_data, "?source=series")["total"] == 31
+
+    def test_search_matches_series_title_and_reading_list(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        assert self._rows(client_with_data, "?q=swamp")["total"] == 1
+        assert self._rows(client_with_data, "?q=crisis")["total"] == 1
+        assert self._rows(client_with_data, "?q=batman+part+30")["total"] == 1
+        none = self._rows(client_with_data, "?q=zzzz")
+        assert none["total"] == 0 and 'id="wantedClear"' in none["html"]
+
+    def test_date_range(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        data = self._rows(client_with_data, "?from=2020-01-10&to=2020-01-12")
+        assert data["total"] == 3
+        # A reading-list entry has only a year, so it is matched by year.
+        assert self._rows(client_with_data, "?from=1984-06-01&to=1984-12-31")["total"] == 1
+        # Not a date: ignored rather than matching nothing.
+        assert self._rows(client_with_data, "?from=soon")["total"] == 32
+
+    def test_date_presets(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        # The 30 issues of 2020 and the 1984 reading-list entry; not 2999.
+        assert self._rows(client_with_data, "?when=older")["total"] == 31
+        none = self._rows(client_with_data, "?when=30d")
+        assert none["total"] == 0 and "Clear filters" in none["html"]
+        assert self._rows(client_with_data, "?when=next30")["total"] == 0
+        # Dates beside a preset are not on screen, so they do not apply.
+        assert self._rows(client_with_data, "?when=older&from=2020-01-10&to=2020-01-12")["total"] == 31
+        assert self._rows(client_with_data, "?when=custom&from=2020-01-10&to=2020-01-12")["total"] == 3
+        # Unknown: ignored rather than matching nothing.
+        assert self._rows(client_with_data, "?when=someday")["total"] == 32
+
+    def test_date_select_shows_what_the_url_says(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        html = client_with_data.get("/wanted?when=older").get_data(as_text=True)
+        assert '<option value="older" selected>' in html
+        assert 'clu-select d-none" id="wantedCustomRange"' in html
+        # Dates alone are a custom range, and the inputs show.
+        html = client_with_data.get("/wanted?from=2020-01-10").get_data(as_text=True)
+        assert '<option value="custom" selected>' in html
+        assert 'clu-select" id="wantedCustomRange"' in html
+        assert 'id="wantedFrom" value="2020-01-10"' in html
+
+    def test_publisher_filter(self, app, client_with_data):
+        from core.database import get_series_by_id
+
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        publisher_id = get_series_by_id(100)["publisher_id"]
+        assert publisher_id
+        assert self._rows(client_with_data, f"?publisher={publisher_id}")["total"] == 31
+        # The page offers it, and only publishers with a wanted issue.
+        html = client_with_data.get("/wanted").get_data(as_text=True)
+        select = html.split('id="wantedPublisher"', 1)[1].split("</select>", 1)[0]
+        assert f'value="{publisher_id}"' in select
+        assert select.count("<option") == 2
+
+    def test_sort_and_direction(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        first = self._rows(client_with_data, "?sort=date&dir=desc&per_page=24")["html"]
+        assert first.index("Not Out Yet") < first.index("Part 30")
+        # No date goes last in both directions.
+        assert "Swamp Thing" not in first
+        by_series = self._rows(client_with_data, "?sort=series&dir=desc&per_page=24")["html"]
+        assert by_series.index("Swamp Thing") < by_series.index("Batman")
+
+    def test_page_past_the_end_is_the_last_page(self, app, client_with_data):
+        TestWantedPage._register_slug_global(app)
+        self._seed()
+        assert self._rows(client_with_data, "?per_page=24&page=99")["page"] == 2
 
 
 class TestPullListPage:

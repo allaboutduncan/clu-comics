@@ -334,150 +334,135 @@ def api_release_publishers():
     )
 
 
+WANTED_PER_PAGE_COOKIE = "clu_per_page_wanted"
+
+
+def _iso_day(value):
+    """``value`` as YYYY-MM-DD, or '' when it is not a date."""
+    from datetime import date
+
+    try:
+        return date.fromisoformat((value or "").strip()).isoformat()
+    except ValueError:
+        return ""
+
+
+def _wanted_args():
+    """The Wanted page's filters, sort and page from the query string.
+
+    Anything the page does not offer falls back to its default rather than
+    filtering on something invisible.
+    """
+    from core import wanted_list
+
+    args = request.args
+    try:
+        publisher_id = int(args.get("publisher") or "")
+    except ValueError:
+        publisher_id = None
+    status = args.get("status") or ""
+    source = args.get("source") or ""
+    sort = args.get("sort") or ""
+    if sort not in wanted_list.SORT_KEYS:
+        sort = ""
+    try:
+        page = max(1, int(args.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+    # The date select: a preset window, or "custom" for the two date inputs.
+    # Dates with no ``when`` (a hand-written link) are a custom range; dates
+    # beside a preset are ignored, since the page does not show them.
+    when = args.get("when") or ""
+    date_from, date_to = _iso_day(args.get("from")), _iso_day(args.get("to"))
+    if when not in wanted_list.WHEN_VALUES:
+        when = wanted_list.WHEN_CUSTOM if (date_from or date_to) else ""
+    if when != wanted_list.WHEN_CUSTOM:
+        date_from = date_to = ""
+    return {
+        "q": (args.get("q") or "").strip(),
+        "status": status if status in wanted_list.STATUSES else "",
+        "source": source if source in wanted_list.SOURCES else "",
+        "publisher_id": publisher_id,
+        "when": when,
+        "date_from": date_from,
+        "date_to": date_to,
+        "sort": sort,
+        "descending": bool(sort) and args.get("dir") == "desc",
+        "page": page,
+        "per_page": per_page_from(args.get("per_page"),
+                                  request.cookies.get(WANTED_PER_PAGE_COOKIE),
+                                  default=DEFAULT_PER_PAGE),
+    }
+
+
 @series_bp.route("/wanted")
 def wanted():
     """
-    Wanted Issues page - shows cached missing issues from mapped series.
-    Fast load from database cache, refresh via API endpoint.
+    Wanted Issues page: one list of what is missing from mapped series and
+    from opted-in reading lists, one page at a time.
+
+    Filters, sort and page come from the query string (core.wanted_list);
+    later changes fetch /api/wanted/rows, rendered from the same row partial.
+    The mapped-series half is a cache, refreshed via the API.
     """
-    from core.database import get_cached_wanted_issues, get_wanted_cache_age
-    from core.wanted_reading_lists import (
-        get_reading_list_wanted_items,
-        dedupe_key,
-    )
+    from core import wanted_list
+    from core.database import get_wanted_cache_age
     from app import refresh_wanted_cache_background
 
-    # Load from cache (fast - no file I/O)
-    cached = get_cached_wanted_issues()
-    cache_age = get_wanted_cache_age()
+    a = _wanted_args()
+    rows = wanted_list.build_rows()
+    facets = wanted_list.facets(rows)
 
-    # Unmatched entries of opted-in reading lists. Derived, not cached: an
-    # entry is wanted exactly while it has no file, so mapping one by hand (or
-    # a later Re-match finding it) takes it off this list with nothing to sync.
-    reading_list_wanted = get_reading_list_wanted_items()
+    # If the mapped-series cache is empty and not currently refreshing, trigger
+    # a background refresh. Skip if we just refreshed (prevents an infinite
+    # reload when no wanted issues exist). Reading-list rows are derived, not
+    # cached, so they still render: for a user who tracks no series this
+    # branch fires every time.
+    loading = False
+    if not facets["counts"][wanted_list.SOURCE_SERIES]:
+        recently_refreshed = (time.time() - app_state.wanted_last_refresh_time) < 60
+        if not app_state.wanted_refresh_in_progress and not recently_refreshed:
+            threading.Thread(target=refresh_wanted_cache_background, daemon=True).start()
+            loading = True
 
-    # If cache is empty and not currently refreshing, trigger background refresh
-    # But skip if we just refreshed recently (prevents infinite reload when no wanted issues exist)
-    recently_refreshed = (time.time() - app_state.wanted_last_refresh_time) < 60
-    if (
-        not cached
-        and not app_state.wanted_refresh_in_progress
-        and not recently_refreshed
-    ):
-        threading.Thread(target=refresh_wanted_cache_background, daemon=True).start()
-        # Reading-list rows still render here. This branch fires whenever the
-        # mapped-series cache is empty, which for a user who tracks no series
-        # is always -- hard-coding them away would hide the section from
-        # exactly the people it is for.
-        return render_template(
-            "wanted.html",
-            upcoming=[],
-            missing=[],
-            series_stats=[],
-            reading_list_wanted=reading_list_wanted,
-            total_wanted=len(reading_list_wanted),
-            total_upcoming=0,
-            total_missing=0,
-            loading=True,
-            refreshing=True,
-            cache_age=None,
-        )
-
-    # Convert cached data to format expected by template
-    from datetime import date
-
-    today = date.today().isoformat()
-
-    wanted_issues = []
-    series_stats_dict = {}
-
-    for item in cached:
-        issue_data = {
-            "id": item["issue_id"],
-            "number": item["issue_number"],
-            "name": item["issue_name"],
-            "store_date": item["store_date"],
-            "cover_date": item["cover_date"],
-            "image": item["image"],
-        }
-
-        series_data = {
-            "id": item["series_id"],
-            "name": item["series_name"],
-            "volume": item["series_volume"],
-        }
-
-        wanted_issues.append(
-            {
-                "issue": issue_data,
-                "series": series_data,
-                "series_id": item["series_id"],
-                "series_name": item["series_name"],
-                "series_volume": item["series_volume"],
-            }
-        )
-
-        # Track series stats
-        if item["series_id"] not in series_stats_dict:
-            series_stats_dict[item["series_id"]] = {"series": series_data, "missing": 0}
-        series_stats_dict[item["series_id"]]["missing"] += 1
-
-    series_stats = list(series_stats_dict.values())
-
-    # Sort by store_date
-    def sort_key(item):
-        store_date = item["issue"].get("store_date") or "9999-99-99"
-        series_name = item["series_name"] or ""
-        issue_num = item["issue"].get("number") or ""
-        # Suffix-aware: sort "12", "12.1", "12.MU" together and in order instead
-        # of collapsing every decimal/suffix issue to the 999999 sentinel.
-        head, _, tail = str(issue_num).partition(".")
-        try:
-            issue_sort = (float(f"{int(head)}.{tail}") if tail.isdigit() else float(int(head)), tail)
-        except (ValueError, TypeError):
-            issue_sort = (999999.0, str(issue_num))
-        return (store_date, series_name, issue_sort)
-
-    wanted_issues.sort(key=sort_key)
-
-    # Group by upcoming (future store_date) vs missing (past/no date)
-    upcoming = [
-        w
-        for w in wanted_issues
-        if w["issue"].get("store_date") and w["issue"]["store_date"] > today
-    ]
-    missing = [
-        w
-        for w in wanted_issues
-        if not w["issue"].get("store_date") or w["issue"]["store_date"] <= today
-    ]
-
-    # An issue can be wanted twice over -- missing from a tracked series *and*
-    # unmatched in a reading list. The mapped-series row is the better one
-    # (real series page, Metron link, store date), so the reading-list copy is
-    # suppressed rather than listed alongside it.
-    tracked = {
-        dedupe_key(w["series_name"], w["issue"].get("number"))
-        for w in wanted_issues
-    }
-    reading_list_wanted = [
-        r for r in reading_list_wanted
-        if dedupe_key(r.get("series"), r.get("issue_number")) not in tracked
-    ]
+    # A publisher the select no longer offers (a bookmark from before its last
+    # wanted issue arrived) would filter on something the page shows as "All".
+    if a["publisher_id"] not in {p["id"] for p in facets["publishers"]}:
+        a["publisher_id"] = None
+    result = wanted_list.wanted_page(rows=rows, **a)
 
     return render_template(
         "wanted.html",
-        upcoming=upcoming,
-        missing=missing,
-        series_stats=series_stats,
-        reading_list_wanted=reading_list_wanted,
-        total_wanted=len(wanted_issues) + len(reading_list_wanted),
-        total_upcoming=len(upcoming),
-        total_missing=len(missing),
-        loading=False,
-        refreshing=app_state.wanted_refresh_in_progress,
-        cache_age=cache_age,
+        wanted_rows=result["rows"],
+        pager=result,
+        facets=facets,
+        filters=a,
+        date_presets=wanted_list.DATE_PRESETS,
+        loading=loading,
+        refreshing=loading or app_state.wanted_refresh_in_progress,
+        cache_age=None if loading else get_wanted_cache_age(),
+        default_per_page=DEFAULT_PER_PAGE,
+        per_page_cookie=WANTED_PER_PAGE_COOKIE,
     )
+
+
+@series_bp.route("/api/wanted/rows")
+def wanted_rows():
+    """One page of Wanted rows as HTML, for a filter/sort/page change."""
+    from core import wanted_list
+
+    a = _wanted_args()
+    result = wanted_list.wanted_page(**a)
+    html = render_template("partials/wanted_rows.html",
+                           wanted_rows=result["rows"], filters=a)
+    return jsonify({
+        "success": True,
+        "html": html,
+        "total": result["total"],
+        "page": result["page"],
+        "per_page": result["per_page"],
+        "total_pages": result["total_pages"],
+    })
 
 
 # The app's one set of page sizes (helpers/paging.py).
