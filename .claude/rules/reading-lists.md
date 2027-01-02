@@ -295,6 +295,37 @@ Deleting a comic clears the entry's match, which is how the issue comes back
 onto this list — still nothing stored, because "unmatched" is already derived
 from the two path columns being NULL. See **Path References** below.
 
+#### The Wanted page is one paged list (`core/wanted_list.py`)
+
+`/wanted` used to render three tables (Missing, Upcoming, From Reading Lists)
+with every row in the document. It is one table now: status and source are
+filters, next to search, publisher and a date range, with sortable columns
+and the shared pager (`CLU.createServerPager`, as on `/pull-list`).
+
+- **Filter, sort and page run in Python, not SQL.** The reading-list half is
+  derived and de-duplicated in Python, and both halves are ordered together.
+  `build_rows` joins each cached issue to its series' publisher; the cache
+  does not carry one.
+- **A reading-list row has no publisher and no date, only a year.** The
+  publisher filter never matches it, a date range matches it by year, and it
+  is "upcoming" only when that year is in the future. A row with no value for
+  the sorted column goes last in both directions.
+- **The date filter is a select of rolling windows** (`DATE_PRESETS`: last 30
+  days, last 90 days, last year, older than a year, next 30 days) resolved
+  against today by `date_range`, plus "Custom range", which shows the two date
+  inputs. `when` is the query key; `from`/`to` count only with `when=custom`
+  (or with no `when`, so a hand-written link still works) and are dropped
+  beside a preset, because the page would not show them.
+- **The header's counts and the filter bars' counts are of the unfiltered
+  list** (`facets`), so they do not move as filters change.
+- `/wanted` renders the first page and `/api/wanted/rows` every later one,
+  both from `partials/wanted_rows.html`. An unknown status, source, sort or a
+  value that is not a date is ignored, never an empty list.
+
+Tests: `tests/unit/test_wanted_list.py`, `TestWantedPage`,
+`TestWantedPageReadingLists` and `TestWantedPaging` in
+`tests/routes/test_series_routes.py`.
+
 #### Closing a gap the moment the file arrives
 
 The release gate above is right for the sweep and useless for the entry that

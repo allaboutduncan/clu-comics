@@ -310,6 +310,7 @@ TOOLBAR_HOSTS = [
     "templates/metadata_browser.html",
     "templates/source_wall.html",
     "templates/pull_list.html",
+    "templates/wanted.html",
     "templates/releases.html",
     "templates/publishers.html",
     "templates/reading_lists.html",

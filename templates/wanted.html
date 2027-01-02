@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 {% from 'partials/page_header.html' import page_header %}
 {% from 'partials/empty_state.html' import empty_state %}
-{% from 'partials/filters.html' import toolbar, search_input, result_count %}
+{% from 'partials/filters.html' import toolbar, filter_bar, search_input, select_field, per_page_select, pager_nav, result_count %}
 
 {% block title %}Wanted Issues{% endblock %}
 
 {% block content %}
 <div>
     {% call(slot) page_header('Wanted Issues', 'bi-star',
-                              subtitle='Issues missing from your tracked series' ~ (' · Updated ' ~ cache_age if cache_age else ''),
-                              stats=[{'value': total_wanted, 'label': 'wanted'},
-                                     {'value': total_upcoming, 'label': 'upcoming'},
-                                     {'value': total_missing, 'label': 'missing'},
-                                     {'value': reading_list_wanted|length, 'label': 'from reading lists'}]) %}
+                              subtitle='Issues missing from your tracked series and reading lists' ~ (' · Updated ' ~ cache_age if cache_age else ''),
+                              stats=[{'value': facets.total, 'label': 'wanted'},
+                                     {'value': facets.counts.missing, 'label': 'missing'},
+                                     {'value': facets.counts.upcoming, 'label': 'upcoming'},
+                                     {'value': facets.counts.reading_list, 'label': 'from reading lists'}]) %}
         {% if slot == 'actions' %}
             <button class="btn btn-sm btn-primary" id="checkMissingBtn" onclick="checkForMissing()">
                 <i class="bi bi-search me-1" aria-hidden="true"></i>Check for Missing Issues
@@ -32,246 +32,121 @@
     {% endcall %}
 
     {% if loading %}
-    <!-- Loading State -->
-    <div class="text-center py-5 fade-in-up">
-        <div class="mb-4">
-            <div class="spinner-border text-primary" style="width: 4rem; height: 4rem;" role="status">
-                <span class="visually-hidden">Loading...</span>
-            </div>
+    {# The mapped-series half is being rebuilt. Reading-list rows are derived,
+       not cached, so they are listed below while it runs: for a user who
+       tracks no series this is the only state the page ever has. #}
+    <div class="text-center {{ 'py-3' if facets.total else 'py-5' }} fade-in-up">
+        <div class="spinner-border text-primary mb-3" role="status">
+            <span class="visually-hidden">Loading...</span>
         </div>
-        <h3 class="h2 text-muted mb-3">Building Wanted List</h3>
-        <p class="text-muted mb-4 lead">Scanning your collection for missing issues...</p>
-        <p class="text-muted small">This may take a moment on first load.</p>
+        <h3 class="h5 text-muted mb-1">Building Wanted List</h3>
+        <p class="text-muted small mb-0">Scanning your collection for missing issues. This may take a moment on first load.</p>
     </div>
-    {% elif total_wanted == 0 and not reading_list_wanted %}
+    {% endif %}
+
+    {% if facets.total == 0 %}
+    {% if not loading %}
     {% call empty_state('No wanted issues', 'Every tracked series is complete.', 'bi-check-circle', tone='success') %}
         <a href="{{ url_for('series.releases') }}" class="btn btn-outline-secondary">
             <i class="bi bi-calendar-week me-1" aria-hidden="true"></i>Browse releases
         </a>
     {% endcall %}
+    {% endif %}
     {% else %}
-    {% set wanted_rows = missing|length + upcoming|length + reading_list_wanted|length %}
+
     {% call toolbar('Filter wanted issues', id='wantedToolbar') %}
         <div class="clu-toolbar-row">
-            {{ search_input('wantedSearch', 'Search series and reading lists') }}
-            <div class="clu-toolbar-end">
-                {{ result_count('wantedCount', wanted_rows, 'wanted issues', one='wanted issue') }}
+            {{ search_input('wantedSearch', 'Search series and reading lists', value=filters.q) }}
+            {% call select_field('wantedPublisher', 'Publisher') %}
+                <option value="">All</option>
+                {% for pub in facets.publishers %}
+                <option value="{{ pub.id }}" {% if filters.publisher_id == pub.id %}selected{% endif %}>{{ pub.name }}</option>
+                {% endfor %}
+            {% endcall %}
+            {# The date an issue reaches the shops. A reading-list entry has
+               only a year, so it is matched by year. The common windows are
+               one pick; "Custom range" shows the two date inputs. #}
+            {% call select_field('wantedWhen', 'Date') %}
+                <option value="">Any</option>
+                {% for key, label, _ in date_presets %}
+                <option value="{{ key }}" {% if filters.when == key %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+                <option value="custom" {% if filters.when == 'custom' %}selected{% endif %}>Custom range…</option>
+            {% endcall %}
+            <div class="input-group input-group-sm flex-nowrap clu-select{% if filters.when != 'custom' %} d-none{% endif %}" id="wantedCustomRange">
+                <label class="input-group-text" for="wantedFrom">From</label>
+                <input type="date" class="form-control" id="wantedFrom" value="{{ filters.date_from }}">
+                <label class="input-group-text" for="wantedTo">To</label>
+                <input type="date" class="form-control" id="wantedTo" value="{{ filters.date_to }}">
             </div>
+            <div class="clu-toolbar-end">
+                {%- set _start = (pager.page - 1) * pager.per_page %}
+                {%- if pager.total == 0 %}
+                {{ result_count('wantedCount', facets.total, 'wanted issues', one='wanted issue', shown=0) }}
+                {%- else %}
+                {{ result_count('wantedCount', pager.total, 'wanted issues', one='wanted issue', first=_start + 1, last=_start + wanted_rows|length) }}
+                {%- endif %}
+                {{ per_page_select('wantedPerPage', pager.per_page, default=default_per_page) }}
+            </div>
+        </div>
+        <div class="clu-toolbar-row">
+            {{ filter_bar('wantedStatus', [
+                {'value': '', 'label': 'All', 'count': facets.total},
+                {'value': 'missing', 'label': 'Missing', 'icon': 'bi-square-fill', 'icon_class': 'text-danger', 'count': facets.counts.missing},
+                {'value': 'upcoming', 'label': 'Upcoming', 'icon': 'bi-square-fill', 'icon_class': 'text-info', 'count': facets.counts.upcoming},
+            ], active=filters.status, label='Status') }}
+        </div>
+        <div class="clu-toolbar-row">
+            {{ filter_bar('wantedSource', [
+                ('', 'All'),
+                {'value': 'series', 'label': 'Tracked series', 'count': facets.counts.series},
+                {'value': 'reading_list', 'label': 'Reading lists', 'count': facets.counts.reading_list},
+            ], active=filters.source, label='Source') }}
         </div>
     {% endcall %}
-    <div id="wantedNoMatches" hidden></div>
 
-    <!-- Missing Issues Section -->
-    {% if missing %}
-    <div class="card border-0 shadow-sm mb-4 wanted-section">
-        <div class="card-header bg-danger bg-opacity-10 d-flex justify-content-between align-items-center">
-            <h5 class="mb-0">
-                <i class="bi bi-x-circle me-2 text-danger"></i>Missing Issues
-                <span class="badge bg-danger ms-2 wanted-section-count">{{ missing|length }}</span>
-            </h5>
-            <button aria-label="Show or hide missing issues" title="Show or hide missing issues" class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse"
-                data-bs-target="#missingCollapse" aria-expanded="true">
-                <i class="bi bi-chevron-down"></i>
-            </button>
-        </div>
-        <div class="collapse show" id="missingCollapse">
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th scope="col" class="ps-4">Series</th>
-                                <th scope="col">Issue</th>
-                                <th scope="col">Store Date</th>
-                                <th scope="col" class="text-end pe-4">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for item in missing %}
-                            <tr class="wanted-row" data-search="{{ (item.series_name ~ ' ' ~ (item.issue.name or ''))|lower }}">
-                                <td class="ps-4">
-                                    <a href="{{ url_for('series.series_view', slug=generate_series_slug(item.series_name, item.series_id, item.series_volume)) }}"
-                                        class="text-decoration-none fw-bold">
-                                        {{ item.series_name }}
-                                        {% if item.series_volume %}
-                                        <span class="text-muted fw-normal">Vol. {{ item.series_volume }}</span>
-                                        {% endif %}
-                                    </a>
-                                </td>
-                                <td>
-                                    <span class="badge bg-danger">#{{ item.issue.number }}</span>
-                                    {% if item.issue.name %}
-                                    <span class="text-muted ms-1">{{ item.issue.name }}</span>
-                                    {% endif %}
-                                </td>
-                                <td>
-                                    {% if item.issue.store_date %}
-                                    <i class="bi bi-calendar me-1 text-muted"></i>
-                                    {{ item.issue.store_date }}
-                                    {% else %}
-                                    <span class="text-muted">-</span>
-                                    {% endif %}
-                                </td>
-                                <td class="text-end pe-4">
-                                    {# The issue's own publication year narrows both sources —
-                                       never the series start year, since a wrong year now
-                                       filters results out. #}
-                                    {% set issue_year = (item.issue.store_date|string)[:4] if item.issue.store_date
-                                    else ((item.issue.cover_date|string)[:4] if item.issue.cover_date else '') %}
-                                    <button aria-label="Search GetComics" class="btn btn-sm btn-outline-primary me-1"
-                                        data-series="{{ item.series_name }}"
-                                        data-issue="{{ item.issue.number }}"
-                                        data-year="{{ issue_year }}"
-                                        onclick="searchGetComics(this.dataset.series, this.dataset.issue, this.dataset.year)"
-                                        title="Search GetComics">
-                                        <i class="bi bi-search"></i>
-                                    </button>
-                                    <a aria-label="View on Metron" href="https://metron.cloud/issue/{{ item.issue.id }}/" target="_blank"
-                                        class="btn btn-sm btn-outline-secondary" title="View on Metron">
-                                        <i class="bi bi-box-arrow-up-right"></i>
-                                    </a>
-                                </td>
-                            </tr>
+    <div class="card border-0 shadow-sm">
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                {% macro sort_icon(key) -%}
+                {%- if filters.sort == key -%}
+                bi bi-chevron-{{ 'down' if filters.descending else 'up' }} text-primary ms-1
+                {%- else -%}
+                bi bi-chevron-expand text-muted ms-1
+                {%- endif -%}
+                {%- endmacro %}
+                <table class="table table-hover align-middle mb-0" id="wantedTable">
+                    <thead class="table-light">
+                        <tr>
+                            {% for key, label, cls in [('series', 'Series', 'ps-4'), ('issue', 'Issue', ''),
+                                                       ('status', 'Status', ''), ('publisher', 'Publisher', ''),
+                                                       ('date', 'Date', ''), ('source', 'Source', '')] %}
+                            <th scope="col" class="sortable {{ cls }}" data-sort="{{ key }}" style="cursor: pointer;"
+                                {%- if key == 'date' %} title="Store date, or the year for a reading-list entry"{% endif %}>
+                                {{ label }} <i class="{{ sort_icon(key) }}"></i>
+                            </th>
                             {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
+                            <th scope="col" class="text-end pe-4">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% include "partials/wanted_rows.html" %}
+                    </tbody>
+                </table>
             </div>
         </div>
     </div>
-    {% endif %}
 
-    <!-- Upcoming Releases Section -->
-    {% if upcoming %}
-    <div class="card border-0 shadow-sm mb-4 wanted-section">
-        <div class="card-header bg-info bg-opacity-10 d-flex justify-content-between align-items-center">
-            <h5 class="mb-0">
-                <i class="bi bi-calendar-plus me-2 text-info"></i>Upcoming Releases
-                <span class="badge bg-info ms-2 wanted-section-count">{{ upcoming|length }}</span>
-            </h5>
-            <button aria-label="Show or hide upcoming issues" title="Show or hide upcoming issues" class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse"
-                data-bs-target="#upcomingCollapse" aria-expanded="true">
-                <i class="bi bi-chevron-down"></i>
-            </button>
-        </div>
-        <div class="collapse show" id="upcomingCollapse">
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th scope="col" class="ps-4">Series</th>
-                                <th scope="col">Issue</th>
-                                <th scope="col">Store Date</th>
-                                <th scope="col" class="text-end pe-4">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for item in upcoming %}
-                            <tr class="wanted-row" data-search="{{ (item.series_name ~ ' ' ~ (item.issue.name or ''))|lower }}">
-                                <td class="ps-4">
-                                    <a href="{{ url_for('series.series_view', slug=generate_series_slug(item.series_name, item.series_id, item.series_volume)) }}"
-                                        class="text-decoration-none fw-bold">
-                                        {{ item.series_name }}
-                                        {% if item.series_volume %}
-                                        <span class="text-muted fw-normal">Vol. {{ item.series_volume }}</span>
-                                        {% endif %}
-                                    </a>
-                                </td>
-                                <td>
-                                    <span class="badge bg-info">#{{ item.issue.number }}</span>
-                                    {% if item.issue.name %}
-                                    <span class="text-muted ms-1">{{ item.issue.name }}</span>
-                                    {% endif %}
-                                </td>
-                                <td>
-                                    <i class="bi bi-calendar-event me-1 text-muted"></i>
-                                    {{ item.issue.store_date }}
-                                </td>
-                                <td class="text-end pe-4">
-                                    <a aria-label="View on Metron" href="https://metron.cloud/issue/{{ item.issue.id }}/" target="_blank"
-                                        class="btn btn-sm btn-outline-secondary" title="View on Metron">
-                                        <i class="bi bi-box-arrow-up-right"></i>
-                                    </a>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
-    {% endif %}
+    {{ pager_nav('wantedPagination', 'Wanted issues pagination', attrs={
+        'data-endpoint': url_for('series.wanted_rows'),
+        'data-page': pager.page, 'data-per-page': pager.per_page,
+        'data-default-per-page': default_per_page,
+        'data-per-page-cookie': per_page_cookie,
+        'data-total-pages': pager.total_pages,
+        'data-total-wanted': facets.total,
+        'data-sort': filters.sort, 'data-dir': 'desc' if filters.descending else '',
+    }) }}
 
-    {% endif %}
-
-    {# Outside the loading/empty/else block on purpose: these rows come from
-       reading_list_entries, not the mapped-series cache, so they are ready
-       even while that cache is still being rebuilt -- and for a user who
-       tracks no series at all, the loading branch is the only one that ever
-       renders. #}
-    {% if reading_list_wanted %}
-    <div class="card border-0 shadow-sm mb-4 wanted-section">
-        <div class="card-header bg-primary bg-opacity-10 d-flex justify-content-between align-items-center">
-            <h5 class="mb-0">
-                <i class="bi bi-journal-bookmark me-2 text-primary"></i>From Reading Lists
-                <span class="badge bg-primary ms-2 wanted-section-count">{{ reading_list_wanted|length }}</span>
-            </h5>
-            <button aria-label="Show or hide reading-list issues" title="Show or hide reading-list issues" class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse"
-                data-bs-target="#readingListCollapse" aria-expanded="true">
-                <i class="bi bi-chevron-down"></i>
-            </button>
-        </div>
-        <div class="collapse show" id="readingListCollapse">
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th scope="col" class="ps-4">Series</th>
-                                <th scope="col">Issue</th>
-                                <th scope="col">Reading List</th>
-                                <th scope="col" class="text-end pe-4">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for item in reading_list_wanted %}
-                            <tr class="wanted-row" data-search="{{ (item.series ~ ' ' ~ (item.reading_list_name or ''))|lower }}">
-                                <td class="ps-4 fw-bold">{{ item.series }}</td>
-                                <td>
-                                    <span class="badge bg-primary">#{{ item.issue_number }}</span>
-                                    {% if item.search_year %}
-                                    <span class="text-muted ms-1">{{ item.search_year }}</span>
-                                    {% endif %}
-                                </td>
-                                <td>
-                                    <a href="{{ url_for('reading_lists.view_list', list_id=item.reading_list_id) }}"
-                                        class="text-decoration-none">
-                                        <i class="bi bi-list-ul me-1 text-muted"></i>{{ item.reading_list_name }}
-                                    </a>
-                                </td>
-                                <td class="text-end pe-4">
-                                    {# search_year is computed once in
-                                       core.wanted_reading_lists so this page and the
-                                       nightly sweep narrow on the same year. #}
-                                    <button aria-label="Search sources" class="btn btn-sm btn-outline-primary"
-                                        data-series="{{ item.series }}"
-                                        data-issue="{{ item.issue_number }}"
-                                        data-year="{{ item.search_year or '' }}"
-                                        onclick="searchGetComics(this.dataset.series, this.dataset.issue, this.dataset.year)"
-                                        title="Search sources">
-                                        <i class="bi bi-search"></i>
-                                    </button>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
     {% endif %}
 </div>
 
@@ -473,50 +348,146 @@
             .finally(() => clearTimeout(t));
     }
 
-    // The search narrows every section's rows by series (and, for reading-list
-    // rows, the list's name). A section with nothing left hides, and its
-    // header badge counts what is shown.
+    // Only the page on screen is in the document: the server filters, sorts
+    // and pages (core.wanted_list). This keeps the filter state, asks for a
+    // page, and swaps the rows in.
     document.addEventListener('DOMContentLoaded', function () {
         const box = document.getElementById('wantedSearch');
-        if (!box) return;
-        const rows = Array.from(document.querySelectorAll('.wanted-row'));
-        const countEl = document.getElementById('wantedCount');
-        const noMatches = document.getElementById('wantedNoMatches');
+        const table = document.getElementById('wantedTable');
+        const nav = document.getElementById('wantedPagination');
+        if (!box || !table || !nav) return;
 
-        function apply(value) {
-            const q = (value || '').trim();
-            const needle = q.toLowerCase();
-            let shown = 0;
-            rows.forEach(function (row) {
-                const ok = !needle || (row.dataset.search || '').indexOf(needle) !== -1;
-                row.classList.toggle('d-none', !ok);
-                if (ok) shown += 1;
-            });
-            document.querySelectorAll('.wanted-section').forEach(function (section) {
-                const visible = section.querySelectorAll('.wanted-row:not(.d-none)').length;
-                section.classList.toggle('d-none', visible === 0);
-                const badge = section.querySelector('.wanted-section-count');
-                if (badge) badge.textContent = CLU.formatCount(visible);
-            });
-            CLU.setCount(countEl, {
-                total: rows.length, noun: 'wanted issues', one: 'wanted issue', shown: shown
-            });
-            if (shown === 0 && q) {
-                noMatches.replaceChildren(CLU.noMatches({
-                    noun: 'wanted issues', query: q,
-                    onClear: function () {
-                        box.value = '';
-                        box.dispatchEvent(new Event('input', { bubbles: true }));
-                    }
-                }));
-                noMatches.hidden = false;
+        const tbody = table.querySelector('tbody');
+        const countEl = document.getElementById('wantedCount');
+        const publisher = document.getElementById('wantedPublisher');
+        const when = document.getElementById('wantedWhen');
+        const customRange = document.getElementById('wantedCustomRange');
+        const from = document.getElementById('wantedFrom');
+        const to = document.getElementById('wantedTo');
+        const statusBar = document.getElementById('wantedStatus');
+        const sourceBar = document.getElementById('wantedSource');
+        const totalWanted = parseInt(nav.dataset.totalWanted, 10) || 0;
+        const defaultPerPage = parseInt(nav.dataset.defaultPerPage, 10) || 60;
+
+        // '' is All on both bars.
+        let status = CLU.filterValue(statusBar);
+        let source = CLU.filterValue(sourceBar);
+        let sort = { column: nav.dataset.sort || null, ascending: nav.dataset.dir !== 'desc' };
+
+        function renderCount(data) {
+            if (!countEl) return;
+            const start = (data.page - 1) * data.per_page;
+            const shown = tbody.querySelectorAll('tr.wanted-row').length;
+            if (data.total === 0) {
+                CLU.setCount(countEl, { total: totalWanted, noun: 'wanted issues', one: 'wanted issue', shown: 0 });
             } else {
-                noMatches.hidden = true;
-                noMatches.replaceChildren();
+                CLU.setCount(countEl, {
+                    total: data.total, noun: 'wanted issues', one: 'wanted issue',
+                    first: start + 1, last: start + shown
+                });
             }
         }
 
-        CLU.bindSearch(box, apply, { delay: 0 });
+        const pager = CLU.createServerPager({
+            endpoint: nav.dataset.endpoint,
+            nav,
+            perPageSelect: document.getElementById('wantedPerPage'),
+            defaultPerPage: defaultPerPage,
+            rememberAs: nav.dataset.perPageCookie,
+            scrollTarget: table,
+            initial: {
+                page: parseInt(nav.dataset.page, 10) || 1,
+                perPage: parseInt(nav.dataset.perPage, 10) || defaultPerPage,
+                totalPages: parseInt(nav.dataset.totalPages, 10) || 1,
+            },
+            // Sort and filters go in the URL with the page, so a reload or
+            // Back renders page N of the same list.
+            state: () => ({
+                q: box.value.trim(),
+                status: status,
+                source: source,
+                publisher: publisher ? publisher.value : '',
+                // The two dates only count while "Custom range" is picked.
+                when: when.value,
+                from: when.value === 'custom' ? from.value : '',
+                to: when.value === 'custom' ? to.value : '',
+                sort: sort.column || '',
+                dir: sort.column && !sort.ascending ? 'desc' : '',
+            }),
+            onData: data => {
+                tbody.classList.remove('opacity-50');
+                tbody.innerHTML = data.html;
+                renderCount(data);
+            },
+            // The filters may already show what failed to load; dim the rows
+            // still on screen until a load lands.
+            onError: err => {
+                tbody.classList.add('opacity-50');
+                CLU.toast('Could not load the wanted list, showing the previous results'
+                    + (err && err.message ? ': ' + err.message : ''), 'danger');
+            },
+        });
+
+        const applyFilters = () => pager.load({ resetPage: true });
+
+        // The no-matches state is a row of the table (wanted_rows.html).
+        // "Clear search" empties the box; "Clear filters" resets everything.
+        tbody.addEventListener('click', function (e) {
+            const btn = e.target.closest('#wantedClear');
+            if (!btn) return;
+            box.value = '';
+            if (btn.textContent.trim() === 'Clear filters') {
+                if (publisher) publisher.value = '';
+                when.value = '';
+                from.value = '';
+                to.value = '';
+                customRange.classList.add('d-none');
+                status = '';
+                source = '';
+                CLU.setFilterValue(statusBar, '');
+                CLU.setFilterValue(sourceBar, '');
+            }
+            applyFilters();
+        });
+
+        // A server search: CLU.bindSearch waits for a pause in the typing.
+        CLU.bindSearch(box, applyFilters);
+        if (publisher) publisher.addEventListener('change', applyFilters);
+        when.addEventListener('change', function () {
+            const custom = when.value === 'custom';
+            customRange.classList.toggle('d-none', !custom);
+            // Nothing to ask for until a date is picked.
+            if (custom && !from.value && !to.value) { from.focus(); return; }
+            applyFilters();
+        });
+        from.addEventListener('change', applyFilters);
+        to.addEventListener('change', applyFilters);
+        CLU.filterBar(statusBar, { onChange: value => { status = value; applyFilters(); } });
+        CLU.filterBar(sourceBar, { onChange: value => { source = value; applyFilters(); } });
+
+        function paintSortIcons() {
+            table.querySelectorAll('.sortable').forEach(header => {
+                const icon = header.querySelector('i');
+                if (!icon) return;
+                if (header.dataset.sort === sort.column) {
+                    icon.className = sort.ascending
+                        ? 'bi bi-chevron-up text-primary ms-1'
+                        : 'bi bi-chevron-down text-primary ms-1';
+                } else {
+                    icon.className = 'bi bi-chevron-expand text-muted ms-1';
+                }
+            });
+        }
+
+        table.querySelectorAll('.sortable').forEach(header => {
+            header.addEventListener('click', function () {
+                const key = this.dataset.sort;
+                // Same column again flips the direction.
+                sort = { column: key, ascending: sort.column === key ? !sort.ascending : true };
+                paintSortIcons();
+                pager.load({ resetPage: true });
+            });
+        });
     });
 
     // Auto-poll when in loading state
